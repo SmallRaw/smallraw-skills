@@ -206,11 +206,20 @@
     },
     {
       "name": "ui-design-craft",
-      "description": "UI 工艺细节与 AI 界面纠偏 - 把模糊体感翻译为精确设计词汇与定向修复，覆盖 95 项视觉、动效、控件语义与 AI 界面模式",
+      "description": "UI 工艺细节与交互工程纠偏 - 覆盖 95 项视觉/动效/控件/AI 界面词条与 8 块浮层/悬停/排版/移动端边界规则",
       "source": "./",
       "strict": false,
       "skills": [
         "./skills/ui-design-craft"
+      ]
+    },
+    {
+      "name": "ui-design-kubai-style",
+      "description": "枯白（Kubai087）个人质感与特效配方（按需启用）- 拟物按钮、液态玻璃、Dither/ASCII、翻书卡、动态 Bento、滚动交互、景深环、点阵揭示与物理离场",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/ui-design-kubai-style"
       ]
     }
   ]
