@@ -657,12 +657,12 @@ function normalizeInput(input) {
     return { command: input.target ?? input.command ?? null, cwd: input.cwd };
   }
 
-  const toolName = String(input.tool_name ?? input.tool ?? "").toLowerCase();
-  const toolInput = input.tool_input ?? input.input ?? input.args ?? {};
-  if (toolName === "bash" || toolName === "exec_command") {
+  const toolName = String(input.tool_name ?? input.tool ?? input.toolCall?.name ?? "").toLowerCase();
+  const toolInput = input.tool_input ?? input.input ?? input.args ?? input.toolCall?.args ?? {};
+  if (toolName === "bash" || toolName === "exec_command" || toolName === "run_command") {
     return {
-      command: toolInput.command ?? toolInput.cmd ?? null,
-      cwd: input.cwd ?? toolInput.cwd ?? toolInput.workdir,
+      command: toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine ?? null,
+      cwd: input.cwd ?? input.workspacePaths?.[0] ?? toolInput.cwd ?? toolInput.workdir,
     };
   }
   return undefined;

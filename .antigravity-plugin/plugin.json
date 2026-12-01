@@ -1,0 +1,26 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "smallraw-skills",
+  "displayName": "Smallraw Skills & Guardrails",
+  "version": "1.1.0",
+  "description": "Development skills and deterministic PreToolUse security guardrails (Git, local secrets, npm supply chain, shell safety).",
+  "author": {
+    "name": "smallraw",
+    "url": "https://github.com/SmallRaw"
+  },
+  "repository": "https://github.com/SmallRaw/smallraw-skills",
+  "license": "MIT",
+  "keywords": [
+    "guardrails",
+    "security",
+    "git",
+    "npm",
+    "shell",
+    "skills"
+  ],
+  "suggestedPrompts": [
+    "Configure the Antigravity quota status line with /agy-setup",
+    "Audit this repository's dependencies and rules",
+    "Inspect active guardrail hooks in /hooks"
+  ]
+}

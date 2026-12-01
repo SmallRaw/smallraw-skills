@@ -793,9 +793,36 @@ function literalFileBodyBlanked(command) {
   return lines.join("\n");
 }
 
+// A sole apply_patch invocation consumes its quoted heredoc as patch data.
+// Keep every declared target under the existing path and symlink checks.
+function literalPatchTargets(command) {
+  // Other line separators retain the original conservative command checks.
+  if (/[\r\u2028\u2029]/u.test(command)) return null;
+  const opener = /^[ \t\n]*apply_patch[ \t]+<<[ \t]*'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*\n/u.exec(command);
+  if (!opener) return null;
+  const lines = command.slice(opener[0].length).split("\n");
+  const close = lines.findIndex((line) => line === opener[1]);
+  if (close < 0 || /[^ \t\n]/u.test(lines.slice(close + 1).join("\n"))) return null;
+  const body = lines.slice(0, close).join("\n");
+  if (!body.startsWith("*** Begin Patch\n") || !body.endsWith("*** End Patch")) return null;
+  const targets = patchPaths(body);
+  return targets.length ? targets : null;
+}
+
 function evaluateCommand(command, cwd) {
   if (typeof command !== "string") {
     return blocked("invalid-command-input", "Shell 命令缺失。");
+  }
+
+  const declaredPatchPaths = literalPatchTargets(command);
+  if (declaredPatchPaths !== null) {
+    let strongest = allow();
+    for (const target of declaredPatchPaths) {
+      const decision = evaluatePath(target, cwd);
+      if (decision.decision === "deny") return decision;
+      strongest = strongerOf(strongest, decision);
+    }
+    return strongest;
   }
   command = literalFileBodyBlanked(command);
 
@@ -815,27 +842,27 @@ function evaluateCommand(command, cwd) {
     // Only invocations that print the environment: bare `env`/`set` (or `env` with
     // only flags) dump variables; `env VAR=x cmd` and `set -e` do not. For ps, env
     // display is BSD-style dashless `e` or capital `-E`, not `-e`/`-ef` (select all).
-    /(?:^|[;&|]\s*)env(?:\s+-[^\s;&|]*)*\s*(?:$|[;&|])/iu.test(skeleton) ||
-    /(?:^|[;&|]\s*)set\s*(?:$|[;&|])/iu.test(skeleton) ||
-    /(?:^|[;&|]\s*)printenv(?:\s|$)/iu.test(skeleton) ||
-    /(?:^|[;&|]\s*)export\s+-p(?:\s|$)/iu.test(skeleton) ||
+    /(?:^|[;\n&|]\s*)env(?:\s+-[^\s;&|]*)*\s*(?:$|[;\n&|])/iu.test(skeleton) ||
+    /(?:^|[;\n&|]\s*)set\s*(?:$|[;\n&|])/iu.test(skeleton) ||
+    /(?:^|[;\n&|]\s*)printenv(?:\s|$)/iu.test(skeleton) ||
+    /(?:^|[;\n&|]\s*)export\s+-p(?:\s|$)/iu.test(skeleton) ||
     /\/proc\/(?:self|\d+)\/environ/iu.test(command) ||
     // Inline-eval bodies may contain quoted `;`, so match inside one quoted or
     // whitespace-free argument rather than stopping at shell separators.
-    /(?:^|[;&|]\s*)(?:node|bun)\s+[^;&|]*(?:-e|--eval|-p|--print)\s+(?:'[^']*process\.env|"[^"]*process\.env|[^\s;&|]*process\.env)/iu.test(
+    /(?:^|[;\n&|]\s*)(?:node|bun)\s+[^;&|]*(?:-e|--eval|-p|--print)\s+(?:'[^']*process\.env|"[^"]*process\.env|[^\s;&|]*process\.env)/iu.test(
       command,
     ) ||
-    /(?:^|[;&|]\s*)deno\s+eval\s+(?:'[^']*|"[^"]*|[^\s;&|]*)(?:deno\.env|process\.env)/iu.test(
+    /(?:^|[;\n&|]\s*)deno\s+eval\s+(?:'[^']*|"[^"]*|[^\s;&|]*)(?:deno\.env|process\.env)/iu.test(
       command,
     ) ||
-    /(?:^|[;&|]\s*)python[\w.]*\s+[^;&|]*-c\s+(?:'[^']*os\.environ|"[^"]*os\.environ|[^\s;&|]*os\.environ)/iu.test(
+    /(?:^|[;\n&|]\s*)python[\w.]*\s+[^;&|]*-c\s+(?:'[^']*os\.environ|"[^"]*os\.environ|[^\s;&|]*os\.environ)/iu.test(
       command,
     ) ||
     // Only the option words that follow ps directly, and only one that is the
     // env-display flag itself. Scanning further matched any later argument
     // holding a capital E — `ps -o pid,command -p $(lsof -sTCP:LISTEN …)` was
     // refused for LISTEN.
-    /(?:^|[;&|]\s*)ps(?:\s+-?[A-Za-z]+)*\s+(?:-[A-Za-z]*E[A-Za-z]*|[A-Za-z]*e[A-Za-z]*)(?:$|[\s;&|])/u.test(
+    /(?:^|[;\n&|]\s*)ps(?:\s+-?[A-Za-z]+)*\s+(?:-[A-Za-z]*E[A-Za-z]*|[A-Za-z]*e[A-Za-z]*)(?:$|[\s;&|])/u.test(
       skeleton,
     )
   ) {
@@ -957,13 +984,13 @@ function normalizeInput(input) {
     };
   }
 
-  const toolName = String(input.tool_name ?? input.tool ?? "").toLowerCase();
-  const toolInput = input.tool_input ?? input.input ?? input.args ?? {};
-  const operationCwd = input.cwd ?? toolInput.cwd ?? toolInput.workdir;
-  if (toolName === "bash" || toolName === "exec_command") {
+  const toolName = String(input.tool_name ?? input.tool ?? input.toolCall?.name ?? "").toLowerCase();
+  const toolInput = input.tool_input ?? input.input ?? input.args ?? input.toolCall?.args ?? {};
+  const operationCwd = input.cwd ?? input.workspacePaths?.[0] ?? toolInput.cwd ?? toolInput.workdir;
+  if (toolName === "bash" || toolName === "exec_command" || toolName === "run_command") {
     return {
       kind: "command",
-      target: toolInput.command ?? toolInput.cmd,
+      target: toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine,
       cwd: operationCwd,
     };
   }

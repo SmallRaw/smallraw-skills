@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_INPUT_BYTES = 1024 * 1024;
 const PRIVILEGE_ESCALATION = new Set(["sudo", "su", "doas"]);
+const SSH_CLIENTS = new Set(["ssh", "autossh", "mosh", "slogin"]);
+const SMALLSSH_CLIENTS = new Set(["smallssh", "ssh-client"]);
+const SMALLSSH_VALUE_FLAGS = new Set(["--client", "--data-dir", "--broker-key", "--read-root"]);
+const SSH_VALUE_FLAGS = new Set([
+  "B", "b", "c", "D", "E", "e", "F", "I", "i", "J", "L", "l",
+  "m", "O", "o", "P", "p", "Q", "R", "S", "W", "w",
+]);
 const SHELLS = new Set(["sh", "bash", "zsh", "ksh", "dash", "fish"]);
 const PROCESS_SWEEPERS = new Set(["killall", "pkill"]);
 // Names worth interrupting a sweep over: the runtime this agent is itself
@@ -18,7 +25,7 @@ const COSTLY_TO_KILL = new Set([
   "node", "deno", "bun", "npm", "yarn", "pnpm",
   "python", "python2", "python3", "ruby", "perl", "php",
   "java", "jvm", "gradle", "kotlin",
-  "claude", "codex", "cursor", "code", "electron", "vim", "nvim", "emacs", "nano",
+  "claude", "codex", "cursor", "agy", "antigravity", "code", "electron", "vim", "nvim", "emacs", "nano",
   "zsh", "bash", "fish", "sh", "tmux", "screen", "ssh", "sshd",
   "chrome", "chromium", "safari", "firefox", "edge", "arc",
   "postgres", "postgresql", "mysql", "mysqld", "mariadb", "redis",
@@ -573,14 +580,17 @@ function isSystemPath(resolved) {
 // else's repository. The exception is small and specific — the files that
 // decide what the agent is allowed to do. A write there is it editing its own
 // guardrails, and that keeps asking however routine it looks.
-const AGENT_HOME = /(^|\/)\.(claude|codex)(\/|$)/u;
+const AGENT_HOME = /(^|\/)\.(claude|codex|gemini)(\/|$)/u;
 const AGENT_RULE_SURFACE = [
   /\/settings[^/]*\.json[^/]*$/u,
+  /\/hooks[^/]*\.json[^/]*$/u,
   /\/keybindings\.json$/u,
-  /\/(CLAUDE|AGENTS)\.md$/u,
+  /\/(CLAUDE|AGENTS|GEMINI)\.md$/u,
   /\/mcp[^/]*\.json$/u,
-  /\/\.(claude|codex)\/(skills|plugins|hooks|agents|commands|rules)(\/|$)/u,
-  /\/statusline-[^/]*$/u,
+  /\/\.(claude|codex|gemini)\/(skills|plugins|hooks|agents|commands|rules)(\/|$)/u,
+  /\/\.gemini\/antigravity(?:-cli|-ide)?\/(skills|plugins|hooks|agents|rules)(\/|$)/u,
+  /\/\.gemini\/config\/(hooks[^/]*\.json|mcp[^/]*\.json|plugins|skills|rules)(\/|$)/u,
+  /\/statusline[^/]*$/u,
 ];
 
 function isAgentStore(resolved) {
@@ -980,6 +990,409 @@ function evaluateFileChanges(changes, cwd) {
   return strongest;
 }
 
+// SSH to the local machine itself (`ssh localhost "sudo ..."`, `ssh 127.0.0.1 ...`,
+// own LAN IP, own hostname, or an ~/.ssh/config alias pointing to any of them) would
+// route local commands around every guardrail. Remote hosts (handhelds, servers) stay
+// free so remote `sudo`/`su` works without friction, while self-targeted SSH is denied.
+function extractHostFromDestination(raw) {
+  let value = String(raw ?? "").trim();
+  if (!value) return "";
+  if (/^ssh:\/\//iu.test(value)) {
+    value = value.slice(6);
+    const slash = value.indexOf("/");
+    if (slash >= 0) value = value.slice(0, slash);
+  }
+  const at = value.lastIndexOf("@");
+  if (at >= 0) value = value.slice(at + 1);
+  if (value.startsWith("[")) {
+    const close = value.indexOf("]");
+    if (close > 0) value = value.slice(1, close);
+  } else {
+    const firstColon = value.indexOf(":");
+    if (firstColon >= 0 && firstColon === value.lastIndexOf(":")) {
+      value = value.slice(0, firstColon);
+    }
+  }
+  return value.replace(/\.+$/u, "").toLowerCase();
+}
+
+function parseIpv4Part(part) {
+  if (!part) return null;
+  let value;
+  if (/^0x[0-9a-f]+$/iu.test(part)) value = Number.parseInt(part.slice(2), 16);
+  else if (/^0[0-7]+$/u.test(part)) value = Number.parseInt(part, 8);
+  else if (/^(?:0|[1-9][0-9]*)$/u.test(part)) value = Number.parseInt(part, 10);
+  else return null;
+  return Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff ? value : null;
+}
+
+function isLoopbackOrZeroIpv4(host) {
+  const parts = host.split(".");
+  if (parts.length < 1 || parts.length > 4) return false;
+  const nums = parts.map(parseIpv4Part);
+  if (nums.some((n) => n === null)) return false;
+  let addr = 0;
+  if (nums.length === 1) {
+    addr = nums[0];
+  } else if (nums.length === 2) {
+    if (nums[0] > 0xff || nums[1] > 0xffffff) return false;
+    addr = ((nums[0] << 24) | nums[1]) >>> 0;
+  } else if (nums.length === 3) {
+    if (nums[0] > 0xff || nums[1] > 0xff || nums[2] > 0xffff) return false;
+    addr = ((nums[0] << 24) | (nums[1] << 16) | nums[2]) >>> 0;
+  } else {
+    if (nums.some((n) => n > 0xff)) return false;
+    addr = ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+  }
+  return (addr >>> 24) === 127 || addr === 0;
+}
+
+function isLoopbackOrZeroIpv6(rawHost) {
+  const host = rawHost.split("%")[0].toLowerCase();
+  if (!host.includes(":")) return false;
+  const mapped = /^(?:(?:0*:){0,5}|::)ffff:(.+)$/iu.exec(host);
+  if (mapped) {
+    const tail = mapped[1];
+    if (isLoopbackOrZeroIpv4(tail)) return true;
+    const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/iu.exec(tail);
+    if (hexPair) {
+      const hi = Number.parseInt(hexPair[1], 16);
+      const lo = Number.parseInt(hexPair[2], 16);
+      return (hi >>> 8) === 127 || (hi === 0 && lo === 0);
+    }
+  }
+  const halves = host.split("::");
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves[1] ? halves[1].split(":") : [];
+  if (halves.length === 1 && left.length !== 8) return false;
+  if (halves.length === 2 && left.length + right.length >= 8) return false;
+  const parseHextet = (h) => (/^[0-9a-f]{1,4}$/iu.test(h) ? Number.parseInt(h, 16) : null);
+  const leftNums = left.map(parseHextet);
+  const rightNums = right.map(parseHextet);
+  if (leftNums.includes(null) || rightNums.includes(null)) return false;
+  const missing = 8 - leftNums.length - rightNums.length;
+  const full = [...leftNums, ...Array(missing).fill(0), ...rightNums];
+  const allZero = full.every((n) => n === 0);
+  const isLoopback = full.slice(0, 7).every((n) => n === 0) && full[7] === 1;
+  return allZero || isLoopback;
+}
+
+function localMachineIdentities() {
+  const ids = new Set(["localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"]);
+  try {
+    const hn = os.hostname().trim().toLowerCase().replace(/\.+$/u, "");
+    if (hn) {
+      ids.add(hn);
+      const short = hn.split(".")[0];
+      if (short) {
+        ids.add(short);
+        ids.add(`${short}.local`);
+      }
+    }
+  } catch {
+    // ignore hostname lookup errors
+  }
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      for (const entry of entries ?? []) {
+        if (entry?.address) {
+          ids.add(entry.address.split("%")[0].toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // ignore interface lookup errors
+  }
+  return ids;
+}
+
+function sshPatternMatches(alias, pattern) {
+  const escaped = pattern
+    .toLowerCase()
+    .replace(/[.+^${}()|[\]\\]/gu, "\\$&")
+    .replace(/\*/gu, ".*")
+    .replace(/\?/gu, ".");
+  return new RegExp(`^${escaped}$`, "u").test(alias.toLowerCase());
+}
+
+function sshHostBlockMatches(alias, patterns) {
+  let matched = false;
+  for (const raw of patterns) {
+    if (!raw) continue;
+    if (raw.startsWith("!")) {
+      if (sshPatternMatches(alias, raw.slice(1))) return false;
+    } else if (sshPatternMatches(alias, raw)) {
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+function lookupSshConfig(alias, configPath, depth = 0) {
+  const found = { hostName: null, proxyJump: null, localCommands: [] };
+  if (!alias || depth > 3) return found;
+  if (configPath === "/dev/null" || configPath === "none") return found;
+  const resolved = configPath
+    ? expandHome(configPath)
+    : path.join(os.homedir(), ".ssh", "config");
+  let content;
+  try {
+    if (!existsSync(resolved)) return found;
+    const raw = readFileSync(resolved, "utf8");
+    content = raw.length > 256 * 1024 ? raw.slice(0, 256 * 1024) : raw;
+  } catch {
+    return found;
+  }
+
+  let active = true;
+  for (const rawLine of content.split(/\r?\n/u)) {
+    const line = rawLine.replace(/#.*$/u, "").trim();
+    if (!line) continue;
+    const match = /^([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$/u.exec(line);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim().replace(/^["']|["']$/gu, "");
+    if (key === "host") {
+      active = sshHostBlockMatches(alias, value.split(/\s+/u));
+      continue;
+    }
+    if (key === "match") {
+      active = false;
+      continue;
+    }
+    if (!active) continue;
+    if (key === "include") {
+      for (const pattern of value.split(/\s+/u)) {
+        if (!pattern || /[*?]/u.test(pattern)) continue;
+        const inc = path.isAbsolute(pattern)
+          ? pattern
+          : path.join(os.homedir(), ".ssh", pattern);
+        const sub = lookupSshConfig(alias, inc, depth + 1);
+        if (!found.hostName && sub.hostName) found.hostName = sub.hostName;
+        if (!found.proxyJump && sub.proxyJump) found.proxyJump = sub.proxyJump;
+        found.localCommands.push(...sub.localCommands);
+      }
+      continue;
+    }
+    if (key === "hostname" && !found.hostName) found.hostName = value;
+    else if (key === "proxyjump" && !found.proxyJump) found.proxyJump = value;
+    else if ((key === "proxycommand" || key === "localcommand") && value.toLowerCase() !== "none") {
+      found.localCommands.push(value);
+    }
+  }
+  return found;
+}
+
+function classifySshHost(rawTarget, configFile, localIds, visited = new Set()) {
+  if (!rawTarget) return { status: "none" };
+  if (/\$|`/u.test(rawTarget)) {
+    return { status: "dynamic", host: rawTarget };
+  }
+  const host = extractHostFromDestination(rawTarget);
+  if (!host) return { status: "none" };
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    localIds.has(host) ||
+    isLoopbackOrZeroIpv4(host) ||
+    isLoopbackOrZeroIpv6(host)
+  ) {
+    return { status: "self", host };
+  }
+  if (visited.has(host)) return { status: "remote", host };
+  visited.add(host);
+
+  const cfg = lookupSshConfig(host, configFile);
+  if (cfg.hostName) {
+    const resolved = classifySshHost(cfg.hostName, configFile, localIds, visited);
+    if (resolved.status !== "remote" && resolved.status !== "none") return resolved;
+  }
+  if (cfg.proxyJump && cfg.proxyJump.toLowerCase() !== "none") {
+    for (const hop of cfg.proxyJump.split(",")) {
+      const hopStatus = classifySshHost(hop.trim(), configFile, localIds, visited);
+      if (hopStatus.status !== "remote" && hopStatus.status !== "none") return hopStatus;
+    }
+  }
+  return { status: "remote", host, configLocalCommands: cfg.localCommands };
+}
+
+function evaluateSsh(executable, args, context) {
+  const valueFlags = new Set(SSH_VALUE_FLAGS);
+  if (executable === "autossh") valueFlags.add("M");
+
+  let destination = "";
+  let configFile = null;
+  let configDynamic = false;
+  const overrideHostNames = [];
+  const jumpHosts = [];
+  const localCommands = [];
+
+  const handleOption = (flag, value) => {
+    if (flag === "F") {
+      if (/\$|`/u.test(value)) configDynamic = true;
+      else configFile = value;
+    } else if (flag === "J") {
+      if (value.toLowerCase() !== "none") {
+        for (const hop of value.split(",")) jumpHosts.push(hop.trim());
+      }
+    } else if (flag === "o") {
+      const opt = /^([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$/u.exec(value.trim());
+      if (!opt) return;
+      const key = opt[1].toLowerCase();
+      const optVal = opt[2].trim().replace(/^["']|["']$/gu, "");
+      if (key === "hostname") overrideHostNames.push(optVal);
+      else if (key === "proxyjump" && optVal.toLowerCase() !== "none") {
+        for (const hop of optVal.split(",")) jumpHosts.push(hop.trim());
+      } else if ((key === "proxycommand" || key === "localcommand") && optVal.toLowerCase() !== "none") {
+        localCommands.push(optVal);
+      }
+    }
+  };
+
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (token === "--") {
+      destination = args[index + 1] ?? "";
+      break;
+    }
+    if (token.startsWith("--") && executable === "mosh") {
+      if (token.startsWith("--ssh=")) {
+        const sshCmd = token.slice("--ssh=".length);
+        if (/\$|`/u.test(sshCmd)) localCommands.push(sshCmd);
+      }
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      const body = token.slice(1);
+      for (let pos = 0; pos < body.length; pos += 1) {
+        const flag = body[pos];
+        if (valueFlags.has(flag)) {
+          const rest = body.slice(pos + 1);
+          const value = rest || (args[index + 1] ?? "");
+          if (!rest) index += 1;
+          handleOption(flag, value);
+          break;
+        }
+      }
+      continue;
+    }
+    destination = token;
+    break;
+  }
+
+  if (configDynamic) {
+    return deny(
+      "self-ssh-bypass",
+      "SSH 配置文件路径依赖变量展开，无法确认目标不是本机。",
+      "直接指定远程主机或字面量配置文件路径。",
+    );
+  }
+
+  // ProxyCommand / LocalCommand execute locally on this machine.
+  for (const localCmd of localCommands) {
+    if ((context.depth ?? 0) >= MAX_SUBSTITUTION_DEPTH) {
+      return deny("self-ssh-bypass", "SSH 本地代理命令嵌套过深，无法审查。", "移除嵌套代理命令。");
+    }
+    const verdict = evaluateCommand(localCmd, context.cwd, (context.depth ?? 0) + 1);
+    if (verdict.decision !== "allow") return verdict;
+  }
+
+  const localIds = localMachineIdentities();
+  const resolvedDest = expandVariables(destination, context.vars);
+  const targetsToCheck = [
+    ...overrideHostNames.map((v) => expandVariables(v, context.vars)),
+    ...jumpHosts.map((v) => expandVariables(v, context.vars)),
+    resolvedDest,
+  ].filter(Boolean);
+
+  for (const target of targetsToCheck) {
+    const check = classifySshHost(target, configFile, localIds);
+    if (check.status === "dynamic") {
+      return deny(
+        "self-ssh-bypass",
+        `SSH 目标主机 ${check.host} 依赖变量或命令展开，无法确认不是本机。`,
+        "直接写出明确的远端主机地址。",
+      );
+    }
+    if (check.status === "self") {
+      return deny(
+        "self-ssh-bypass",
+        `禁止 ${executable} 连接到本机（${check.host}），防止通过回环或本机地址绕过本地安全门禁。`,
+        "仅对外部远端设备或掌机使用 SSH；本机操作请直接按本地规则执行。",
+      );
+    }
+  }
+
+  return allow("remote-ssh-command");
+}
+
+function evaluateSmallSsh(executable, args, context) {
+  // Syntax: smallssh [--client ...] [--data-dir ...] [--broker-key ...]
+  //         (exec | shell | session (exec|serve|maintenance)) [flags] <server-id> [cmd...]
+  let index = 0;
+  while (index < args.length && args[index].startsWith("-")) {
+    const flag = args[index];
+    if (flag === "--") {
+      index += 1;
+      break;
+    }
+    if (flag.includes("=")) {
+      index += 1;
+      continue;
+    }
+    index += SMALLSSH_VALUE_FLAGS.has(flag) ? 2 : 1;
+  }
+
+  const sub = (args[index] ?? "").toLowerCase();
+  if (!["exec", "shell", "session"].includes(sub)) {
+    return allow("smallssh-non-exec");
+  }
+  index += 1;
+  if (sub === "session") {
+    const sub2 = (args[index] ?? "").toLowerCase();
+    if (!["exec", "serve", "maintenance"].includes(sub2)) {
+      return allow("smallssh-non-exec");
+    }
+    index += 1;
+  }
+  while (index < args.length && args[index].startsWith("-")) {
+    const flag = args[index];
+    if (flag === "--") {
+      index += 1;
+      break;
+    }
+    if (flag.includes("=")) {
+      index += 1;
+      continue;
+    }
+    index += SMALLSSH_VALUE_FLAGS.has(flag) ? 2 : 1;
+  }
+
+  const rawServerId = args[index] ?? "";
+  if (!rawServerId) return allow("smallssh-no-target");
+
+  const localIds = localMachineIdentities();
+  const resolvedTarget = expandVariables(rawServerId, context.vars);
+  const check = classifySshHost(resolvedTarget, null, localIds);
+  if (check.status === "dynamic") {
+    return deny(
+      "self-ssh-bypass",
+      `${executable} 目标 ${check.host} 依赖变量或命令展开，无法确认不是本机。`,
+      "直接写出明确的远端 server-id。",
+    );
+  }
+  if (check.status === "self") {
+    return deny(
+      "self-ssh-bypass",
+      `禁止 ${executable} 连接到本机（${check.host}），防止通过回环或本机地址绕过本地安全门禁。`,
+      "仅对外部远端设备或掌机使用 smallssh；本机操作请直接按本地规则执行。",
+    );
+  }
+  return allow("remote-smallssh-command");
+}
+
 function evaluateSegment(segment, context) {
   const rawTokens = tokenize(segment);
   if (!rawTokens) {
@@ -1008,6 +1421,18 @@ function evaluateSegment(segment, context) {
       `${executable} 会提权执行，超出授权范围。`,
       "需要提权请说明，由用户执行。",
     );
+  }
+  if (SSH_CLIENTS.has(executable)) {
+    const sshVerdict = evaluateSsh(executable, args, context);
+    if (sshVerdict.decision !== "allow") return sshVerdict;
+    const written = evaluateWrite(redirectTargets(tokens), context);
+    return written ?? sshVerdict;
+  }
+  if (SMALLSSH_CLIENTS.has(executable)) {
+    const sshVerdict = evaluateSmallSsh(executable, args, context);
+    if (sshVerdict.decision !== "allow") return sshVerdict;
+    const written = evaluateWrite(redirectTargets(tokens), context);
+    return written ?? sshVerdict;
   }
   if (executable === "shred") {
     return deny(
@@ -1335,18 +1760,28 @@ function normalizeInput(input) {
     return { command: input.target ?? input.command ?? null, cwd: input.cwd };
   }
 
-  const toolName = String(input.tool_name ?? input.tool ?? "").toLowerCase();
-  const toolInput = input.tool_input ?? input.input ?? input.args ?? {};
-  const cwd = input.cwd ?? toolInput.cwd ?? toolInput.workdir;
-  if (toolName === "bash" || toolName === "exec_command") {
-    return { command: toolInput.command ?? toolInput.cmd ?? null, cwd };
+  const toolName = String(input.tool_name ?? input.tool ?? input.toolCall?.name ?? "").toLowerCase();
+  const toolInput = input.tool_input ?? input.input ?? input.args ?? input.toolCall?.args ?? {};
+  const cwd = input.cwd ?? input.workspacePaths?.[0] ?? toolInput.cwd ?? toolInput.workdir;
+  if (toolName === "bash" || toolName === "exec_command" || toolName === "run_command") {
+    return { command: toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine ?? null, cwd };
   }
   if (toolName === "apply_patch") {
     return { changes: patchChanges(toolInput.patch ?? toolInput.command ?? toolInput.input), cwd };
   }
-  if (toolName === "edit" || toolName === "write" || toolName === "notebookedit") {
+  if (
+    toolName === "edit" ||
+    toolName === "write" ||
+    toolName === "notebookedit" ||
+    toolName === "write_file" ||
+    toolName === "edit_file"
+  ) {
     const target =
-      toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path ?? toolInput.filename;
+      toolInput.file_path ??
+      toolInput.notebook_path ??
+      toolInput.path ??
+      toolInput.Path ??
+      toolInput.filename;
     return {
       changes: typeof target === "string" ? { writes: [target], deletions: [] } : null,
       cwd,

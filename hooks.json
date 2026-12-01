@@ -1,0 +1,62 @@
+{
+  "guardrails:guidelines-git": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./skills/guardrails-agent-plugin/scripts/guard.mjs ./skills/guidelines-git/scripts/policy.mjs --host antigravity || printf '{\"decision\":\"deny\",\"reason\":\"[guard-crash] guard hook 无法启动。\"}\\n'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "guardrails:guidelines-security-npm": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./skills/guardrails-agent-plugin/scripts/guard.mjs ./skills/guidelines-security-npm/scripts/policy.mjs --host antigravity || printf '{\"decision\":\"deny\",\"reason\":\"[guard-crash] guard hook 无法启动。\"}\\n'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "guardrails:guidelines-security-shell": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./skills/guardrails-agent-plugin/scripts/guard.mjs ./skills/guidelines-security-shell/scripts/policy.mjs --host antigravity || printf '{\"decision\":\"deny\",\"reason\":\"[guard-crash] guard hook 无法启动。\"}\\n'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "guardrails:guidelines-security-local": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./skills/guardrails-agent-plugin/scripts/guard.mjs ./skills/guidelines-security-local/scripts/policy.mjs --host antigravity || printf '{\"decision\":\"deny\",\"reason\":\"[guard-crash] guard hook 无法启动。\"}\\n'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

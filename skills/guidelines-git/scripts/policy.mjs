@@ -915,10 +915,10 @@ function normalizeInput(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   if (input.kind === "command") return input.target ?? input.command ?? null;
 
-  const toolName = String(input.tool_name ?? input.tool ?? "").toLowerCase();
-  const toolInput = input.tool_input ?? input.input ?? input.args ?? {};
-  if (toolName === "bash" || toolName === "exec_command") {
-    return toolInput.command ?? toolInput.cmd ?? null;
+  const toolName = String(input.tool_name ?? input.tool ?? input.toolCall?.name ?? "").toLowerCase();
+  const toolInput = input.tool_input ?? input.input ?? input.args ?? input.toolCall?.args ?? {};
+  if (toolName === "bash" || toolName === "exec_command" || toolName === "run_command") {
+    return toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine ?? null;
   }
   return undefined;
 }

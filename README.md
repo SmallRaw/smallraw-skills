@@ -1,10 +1,18 @@
 # Smallraw Skills Collection
 
-A collection of AI development skills compatible with [Claude Code](https://code.claude.com/) and [OpenCode](https://opencode.ai/).
+A collection of AI development skills compatible with [Claude Code](https://code.claude.com/), [Antigravity (`agy`)](https://antigravity.google/), and [OpenCode](https://opencode.ai/).
 
 ---
 
 ## Installation
+
+### Antigravity (`agy` CLI / App / IDE)
+
+本仓库包含 `.antigravity-plugin/plugin.json` 与根目录 `hooks.json`，一键安装后即自动加载所有 Skills 与 4 条 `PreToolUse` 安全门禁 Hook（可在 TUI 中通过 `/hooks` 查看或单独开关）：
+
+```bash
+agy plugin install https://github.com/SmallRaw/smallraw-skills
+```
 
 ### Claude Code (Marketplace)
 

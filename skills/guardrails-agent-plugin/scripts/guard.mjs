@@ -18,6 +18,14 @@ const MAX_INPUT_BYTES = 1024 * 1024;
 let hookEventName = "PreToolUse";
 
 function emit(decision, reason) {
+  if (hostName() === "antigravity") {
+    if (decision === "deny") process.exitCode = denyExitCode();
+    const mapped = decision === "ask" ? "force_ask" : decision;
+    const payload = reason ? { decision: mapped, reason } : { decision: mapped };
+    process.stdout.write(`${JSON.stringify(payload)}\n`);
+    return;
+  }
+  if (decision === "allow") return;
   if (decision === "deny") process.exitCode = denyExitCode();
   process.stdout.write(
     `${JSON.stringify({
@@ -310,7 +318,61 @@ function decodeJsLiteral(raw) {
 // command is what let a payload through once; for these, search the whole
 // thing rather than a field name someone happened to think of.
 const EXECUTION_TOOL = /^(?:bash|sh|shell|exec|exec_command|run|run_command|run_terminal|terminal|command|process)/iu;
-const BASH_TOOL = /^(?:bash|exec_command)$/iu;
+const BASH_TOOL = /^(?:bash|exec_command|run_command)$/iu;
+
+// Translate Antigravity's camelCase PreToolUse payload (`toolCall: { name, args }`)
+// into the normalized Claude-style shape every policy module already understands.
+function normalizeHostPayload(input) {
+  if (!input || typeof input !== "object") return input;
+  if (!input.toolCall || typeof input.toolCall !== "object") return input;
+  const rawName = String(input.toolCall.name ?? "");
+  const lowered = rawName.toLowerCase();
+  const args =
+    input.toolCall.args && typeof input.toolCall.args === "object" ? input.toolCall.args : {};
+  const cwd = input.cwd || input.workspacePaths?.[0] || args.cwd || args.workdir;
+  if (lowered === "run_command") {
+    return {
+      ...input,
+      cwd,
+      tool_name: "Bash",
+      tool_input: { ...args, command: args.CommandLine ?? args.command, cwd },
+    };
+  }
+  if (lowered === "read_file") {
+    return {
+      ...input,
+      cwd,
+      tool_name: "Read",
+      tool_input: { ...args, file_path: args.Path ?? args.path },
+    };
+  }
+  if (lowered === "write_file") {
+    return {
+      ...input,
+      cwd,
+      tool_name: "Write",
+      tool_input: {
+        ...args,
+        file_path: args.Path ?? args.path,
+        content: args.Content ?? args.content,
+      },
+    };
+  }
+  if (lowered === "edit_file") {
+    return {
+      ...input,
+      cwd,
+      tool_name: "Edit",
+      tool_input: { ...args, file_path: args.Path ?? args.path },
+    };
+  }
+  return {
+    ...input,
+    cwd,
+    tool_name: rawName,
+    tool_input: args,
+  };
+}
 
 function collectStrings(value, out = [], depth = 0) {
   if (depth > 6 || out.length > 64) return out;
@@ -331,7 +393,7 @@ function commandsFrom(input) {
     return { commands: [], commandCwds: [], dynamic: false, bash: false };
   }
 
-  const direct = toolInput?.command ?? toolInput?.cmd;
+  const direct = toolInput?.command ?? toolInput?.cmd ?? toolInput?.CommandLine;
   if (typeof direct === "string") {
     return {
       commands: [direct],
@@ -495,6 +557,162 @@ function namesNoCommand(payload) {
   return /^\s*(?:\$|`)/u.test(payload) || payload.trim() === "";
 }
 
+const REMOTE_SSH_CLIENTS = new Set(["ssh", "autossh", "mosh", "slogin"]);
+const SMALLSSH_CLIENTS = new Set(["smallssh", "ssh-client"]);
+const SMALLSSH_VALUE_FLAGS = new Set(["--client", "--data-dir", "--broker-key", "--read-root"]);
+const PREFIX_WRAPPERS = new Set(["command", "nohup", "nice", "time", "timeout", "stdbuf", "env"]);
+const ADB_VALUE_FLAGS = new Set(["-s", "-H", "-P", "-L", "-t"]);
+
+// Split a shell line into top-level command segments without breaking inside
+// quotes, escapes, or command substitutions. Used only to tell whether a
+// `sh -c` literal sits inside a remote `ssh`/`adb shell` command (which runs
+// on another device, not this machine) versus a local segment.
+function splitShellSegments(source) {
+  const segments = [];
+  let current = "";
+  let quote = "";
+  let escaped = false;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index];
+    const next = source[index + 1];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote !== "'" && (ch === "`" || (ch === "$" && next === "("))) {
+      const end = closingIndex(source, index);
+      if (end !== -1) {
+        current += source.slice(index, end);
+        index = end - 1;
+        continue;
+      }
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "#" && (current === "" || /\s$/u.test(current))) {
+      while (index < source.length && source[index] !== "\n") index += 1;
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === ";" || ch === "\n") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      index += 1;
+      continue;
+    }
+    if (ch === "|" || ch === "&") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function leadingWords(segment) {
+  const words = [];
+  let token = "";
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < segment.length && words.length < 12; index += 1) {
+    const ch = segment[index];
+    if (escaped) {
+      token += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (token) {
+        words.push(token);
+        token = "";
+      }
+      continue;
+    }
+    token += ch;
+  }
+  if (token) words.push(token);
+  return words;
+}
+
+function isRemoteTransportSegment(segment) {
+  const words = leadingWords(segment);
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word)) {
+      index += 1;
+      continue;
+    }
+    const base = word.split("/").at(-1).toLowerCase();
+    if (PREFIX_WRAPPERS.has(base)) {
+      index += 1;
+      while (index < words.length && (words[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]))) {
+        index += 1;
+      }
+      continue;
+    }
+    if (REMOTE_SSH_CLIENTS.has(base)) return true;
+    if (SMALLSSH_CLIENTS.has(base)) {
+      index += 1;
+      while (index < words.length && words[index].startsWith("-")) {
+        const flag = words[index];
+        if (flag === "--") {
+          index += 1;
+          break;
+        }
+        index += flag.includes("=") || !SMALLSSH_VALUE_FLAGS.has(flag) ? 1 : 2;
+      }
+      return (words[index] ?? "").toLowerCase() === "exec";
+    }
+    if (base === "adb") {
+      index += 1;
+      while (index < words.length && words[index].startsWith("-")) {
+        const flag = words[index];
+        index += ADB_VALUE_FLAGS.has(flag) ? 2 : 1;
+      }
+      return (words[index] ?? "").toLowerCase() === "shell";
+    }
+    return false;
+  }
+  return false;
+}
+
 function wrappedCommands(command, depth = 0) {
   const payloads = [];
   let unreadable = false;
@@ -502,13 +720,22 @@ function wrappedCommands(command, depth = 0) {
   const shellSource = stripHeredocBodies(command);
 
   const found = [];
-  SHELL_DASH_C.lastIndex = 0;
-  for (const match of shellSource.matchAll(SHELL_DASH_C)) {
-    const literal = match[1] ?? match[2];
-    if (literal === undefined) unreadable = true;
-    else found.push(literal);
+  for (const segment of splitShellSegments(shellSource)) {
+    // Remote ssh / adb shell arguments run on the remote host or handheld, not
+    // locally — do not extract `sh -c '...'` from them as local commands.
+    // Self-targeted SSH is denied separately by guidelines-security-shell.
+    // Substitutions (`$(...)` / backticks outside single quotes) still execute
+    // locally before ssh/adb connects, so always inspect them below.
+    if (!isRemoteTransportSegment(segment)) {
+      SHELL_DASH_C.lastIndex = 0;
+      for (const match of segment.matchAll(SHELL_DASH_C)) {
+        const literal = match[1] ?? match[2];
+        if (literal === undefined) unreadable = true;
+        else found.push(literal);
+      }
+    }
+    found.push(...substitutionBodies(segment));
   }
-  found.push(...substitutionBodies(shellSource));
 
   for (const body of found) {
     const resolved = withLiteralsResolved(body, shellSource);
@@ -556,7 +783,10 @@ async function main() {
   }
   if (typeof input?.hook_event_name === "string" && input.hook_event_name) {
     hookEventName = input.hook_event_name;
+  } else if (typeof input?.hookEventName === "string" && input.hookEventName) {
+    hookEventName = input.hookEventName;
   }
+  input = normalizeHostPayload(input);
 
   let evaluatePolicy;
   try {
@@ -644,7 +874,9 @@ async function main() {
     emit("deny", "[guard-invalid-decision] 策略返回了无法识别的决策。");
     return;
   }
-  if (value.decision === "deny") {
+  if (value.decision === "allow") {
+    emit("allow");
+  } else if (value.decision === "deny") {
     emit("deny", reasonText(value, "deny"));
   } else if (value.decision === "confirm") {
     if (hostName() === "codex") {

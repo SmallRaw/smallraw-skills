@@ -34,11 +34,21 @@ const GUARD = path.join(SKILL_ROOT, "scripts", "guard.mjs");
 const POLICIES = [
   {
     name: "guidelines-git",
-    matchers: { "claude-code": "Bash", codex: "Bash|exec|exec_command|shell", cursor: "Bash" },
+    matchers: {
+      "claude-code": "Bash",
+      codex: "Bash|exec|exec_command|shell",
+      cursor: "Bash",
+      antigravity: "run_command",
+    },
   },
   {
     name: "guidelines-security-npm",
-    matchers: { "claude-code": "Bash", codex: "Bash|exec|exec_command|shell", cursor: "Bash" },
+    matchers: {
+      "claude-code": "Bash",
+      codex: "Bash|exec|exec_command|shell",
+      cursor: "Bash",
+      antigravity: "run_command",
+    },
   },
   {
     name: "guidelines-security-shell",
@@ -46,6 +56,7 @@ const POLICIES = [
       "claude-code": "Bash|Write|Edit|NotebookEdit",
       codex: "Bash|exec|exec_command|shell|apply_patch|Edit|Write",
       cursor: "Bash|Write|Edit",
+      antigravity: "run_command|write_file|edit_file",
     },
   },
   {
@@ -54,6 +65,7 @@ const POLICIES = [
       "claude-code": "Bash|Read|Write|Edit|NotebookEdit|Glob|Grep|WebFetch",
       codex: "Bash|exec|exec_command|shell|apply_patch|Edit|Write",
       cursor: "Bash|Read|Write|Edit",
+      antigravity: "run_command|read_file|write_file|edit_file",
     },
   },
 ];
@@ -95,6 +107,21 @@ const HOSTS = {
       "Cursor fails open if the hook process itself cannot start; native permissions stay the backstop for that case.",
     detect: () => Boolean(process.env.CURSOR_TRACE_ID) && !process.env.CLAUDECODE,
   },
+  antigravity: {
+    label: "Antigravity",
+    configPath: () => path.join(os.homedir(), ".gemini", "config", "hooks.json"),
+    // Antigravity hooks.json maps top-level hook names to { PreToolUse: [...] }.
+    // Per Antigravity docs, any non-zero exit code is logged as a hook error and
+    // ignored (failing open), so guard.mjs must ALWAYS exit 0 and emit JSON; on
+    // startup crash, fallback prints a deny JSON with exit 0.
+    layout: "named-hooks",
+    installable: true,
+    failClosedFallback: `printf '{"decision":"deny","reason":"[guard-crash] guard hook 无法启动。"}\\n'`,
+    trust: null,
+    detect: () =>
+      (Boolean(process.env.ANTIGRAVITY_AGENT) || Boolean(process.env.ANTIGRAVITY_APP_DATA_DIR)) &&
+      !process.env.CLAUDECODE,
+  },
   // Scanned for existing installs, but not written by this installer. Use the
   // matching reference doc instead of inventing a layout for these.
   "gemini-cli": {
@@ -131,9 +158,11 @@ function hookTimeout(hostName) {
 // that cannot start at all would silently wave everything through. The guard
 // itself exits 0 for both allow and deny, so this fires only on a real crash.
 function hookCommand(policyName, hostName) {
-  const denyExit = HOSTS[hostName]?.denyExit;
+  const host = HOSTS[hostName];
+  const denyExit = host?.denyExit;
   const suffix = denyExit ? ` --deny-exit ${denyExit}` : "";
-  return `node ${JSON.stringify(GUARD)} ${JSON.stringify(policyPath(policyName))} --host ${hostName}${suffix} || exit 2`;
+  const fallback = host?.failClosedFallback ?? "exit 2";
+  return `node ${JSON.stringify(GUARD)} ${JSON.stringify(policyPath(policyName))} --host ${hostName}${suffix} || ${fallback}`;
 }
 
 function readJson(file) {
@@ -162,12 +191,24 @@ function findEntry(container, policyName) {
   return null;
 }
 
+function findNamedHookEntry(config, policyName) {
+  const block = config?.[markerFor(policyName)];
+  if (!block || typeof block !== "object") return null;
+  const groups = block.PreToolUse;
+  if (!Array.isArray(groups) || groups.length === 0) return null;
+  const group = groups[0];
+  const hook = Array.isArray(group?.hooks) ? group.hooks[0] : null;
+  if (!hook || typeof hook !== "object") return null;
+  return { block, group, hook };
+}
+
 function detectHost(explicit) {
   if (explicit) {
-    if (!HOSTS[explicit]) {
+    const normalized = explicit === "agy" ? "antigravity" : explicit;
+    if (!HOSTS[normalized]) {
       return { host: null, reason: `unknown-host: ${explicit}`, source: "flag" };
     }
-    return { host: explicit, source: "flag" };
+    return { host: normalized, source: "flag" };
   }
   const byEnv = Object.keys(HOSTS).filter((name) => HOSTS[name].detect?.());
   if (byEnv.length === 1) return { host: byEnv[0], source: "environment" };
@@ -197,6 +238,32 @@ function inspect() {
       continue;
     }
     if (read.value === null) continue;
+    if (host.layout === "named-hooks") {
+      for (const policy of POLICIES) {
+        const found = findNamedHookEntry(read.value, policy.name);
+        if (!found) continue;
+        const expected = hookCommand(policy.name, name);
+        const expectedMatcher = policy.matchers[name];
+        const expectedTimeout = hookTimeout(name);
+        const enabled = found.block.enabled !== false;
+        findings.push({
+          host: name,
+          file,
+          policy: policy.name,
+          state:
+            enabled &&
+            found.hook.command === expected &&
+            found.group.matcher === expectedMatcher &&
+            found.hook.timeout === expectedTimeout
+              ? "registered"
+              : "registered-stale",
+          matcher: found.group.matcher,
+          command: found.hook.command,
+        });
+      }
+      findings.push(...unmarkedNamedRegistrations(read.value, name, file));
+      continue;
+    }
     const container = read.value.hooks ?? {};
     for (const policy of POLICIES) {
       const found = findEntry(container, policy.name);
@@ -219,6 +286,34 @@ function inspect() {
       });
     }
     findings.push(...unmarkedRegistrations(container, name, file));
+  }
+  return findings;
+}
+
+function unmarkedNamedRegistrations(config, host, file) {
+  const findings = [];
+  for (const [key, block] of Object.entries(config ?? {})) {
+    if (key.startsWith(`${MARKER}:`) || !block || typeof block !== "object") continue;
+    for (const groups of Object.values(block)) {
+      if (!Array.isArray(groups)) continue;
+      for (const group of groups) {
+        for (const hook of group?.hooks ?? []) {
+          const command = hook?.command ?? "";
+          const policy = POLICIES.find((entry) =>
+            command.includes(`${entry.name}/scripts/policy.mjs`),
+          );
+          if (!policy) continue;
+          findings.push({
+            host,
+            file,
+            policy: policy.name,
+            state: "registered-unmarked",
+            matcher: group?.matcher,
+            command,
+          });
+        }
+      }
+    }
   }
   return findings;
 }
@@ -362,58 +457,90 @@ function installCommand(hostInfo, { dryRun, asJson }) {
     return 2;
   }
   const config = read.value ?? {};
-  const container = host.container(config);
-  if (!Array.isArray(container.PreToolUse)) container.PreToolUse = [];
-
   const actions = [];
-  for (const policy of POLICIES) {
-    if (!fs.existsSync(policyPath(policy.name))) {
-      actions.push({ policy: policy.name, action: "skipped-missing-module" });
-      continue;
-    }
-    const matcher = policy.matchers[hostInfo.host];
-    const command = hookCommand(policy.name, hostInfo.host);
-    const entry = {
-      type: "command",
-      command,
-      statusMessage: markerFor(policy.name),
-      timeout: hookTimeout(hostInfo.host),
-    };
-    const found = findEntry(container, policy.name);
-    if (found) {
-      // Same marker means this is our entry. A matcher belongs to its whole
-      // group, so move just this hook when policies that used to share a group
-      // now need different matchers; mutating the group would retarget all of
-      // its siblings and the last policy processed would win.
-      const unchanged =
-        found.hook.command === command &&
-        found.group.matcher === matcher &&
-        found.hook.timeout === entry.timeout;
-      Object.assign(found.hook, entry);
-      if (found.group.matcher !== matcher) {
-        found.group.hooks.splice(found.hookIndex, 1);
-        let targetGroup = container.PreToolUse.find(
-          (candidate) => candidate?.matcher === matcher && Array.isArray(candidate.hooks),
-        );
-        if (!targetGroup) {
-          targetGroup = { matcher, hooks: [] };
-          container.PreToolUse.push(targetGroup);
-        }
-        targetGroup.hooks.push(found.hook);
-        if (found.group.hooks.length === 0) {
-          const groupIndex = container.PreToolUse.indexOf(found.group);
-          if (groupIndex >= 0) container.PreToolUse.splice(groupIndex, 1);
-        }
+
+  if (host.layout === "named-hooks") {
+    for (const policy of POLICIES) {
+      if (!fs.existsSync(policyPath(policy.name))) {
+        actions.push({ policy: policy.name, action: "skipped-missing-module" });
+        continue;
       }
-      actions.push({ policy: policy.name, action: unchanged ? "unchanged" : "updated" });
-      continue;
+      const matcher = policy.matchers[hostInfo.host];
+      const command = hookCommand(policy.name, hostInfo.host);
+      const timeout = hookTimeout(hostInfo.host);
+      const found = findNamedHookEntry(config, policy.name);
+      const unchanged =
+        found &&
+        found.block.enabled !== false &&
+        found.group.matcher === matcher &&
+        found.hook.command === command &&
+        found.hook.timeout === timeout;
+      config[markerFor(policy.name)] = {
+        PreToolUse: [
+          {
+            matcher,
+            hooks: [{ type: "command", command, timeout }],
+          },
+        ],
+      };
+      actions.push({
+        policy: policy.name,
+        action: found ? (unchanged ? "unchanged" : "updated") : "installed",
+      });
     }
-    const group = container.PreToolUse.find(
-      (candidate) => candidate?.matcher === matcher && Array.isArray(candidate.hooks),
-    );
-    if (group) group.hooks.push(entry);
-    else container.PreToolUse.push({ matcher, hooks: [entry] });
-    actions.push({ policy: policy.name, action: "installed" });
+  } else {
+    const container = host.container(config);
+    if (!Array.isArray(container.PreToolUse)) container.PreToolUse = [];
+
+    for (const policy of POLICIES) {
+      if (!fs.existsSync(policyPath(policy.name))) {
+        actions.push({ policy: policy.name, action: "skipped-missing-module" });
+        continue;
+      }
+      const matcher = policy.matchers[hostInfo.host];
+      const command = hookCommand(policy.name, hostInfo.host);
+      const entry = {
+        type: "command",
+        command,
+        statusMessage: markerFor(policy.name),
+        timeout: hookTimeout(hostInfo.host),
+      };
+      const found = findEntry(container, policy.name);
+      if (found) {
+        // Same marker means this is our entry. A matcher belongs to its whole
+        // group, so move just this hook when policies that used to share a group
+        // now need different matchers; mutating the group would retarget all of
+        // its siblings and the last policy processed would win.
+        const unchanged =
+          found.hook.command === command &&
+          found.group.matcher === matcher &&
+          found.hook.timeout === entry.timeout;
+        Object.assign(found.hook, entry);
+        if (found.group.matcher !== matcher) {
+          found.group.hooks.splice(found.hookIndex, 1);
+          let targetGroup = container.PreToolUse.find(
+            (candidate) => candidate?.matcher === matcher && Array.isArray(candidate.hooks),
+          );
+          if (!targetGroup) {
+            targetGroup = { matcher, hooks: [] };
+            container.PreToolUse.push(targetGroup);
+          }
+          targetGroup.hooks.push(found.hook);
+          if (found.group.hooks.length === 0) {
+            const groupIndex = container.PreToolUse.indexOf(found.group);
+            if (groupIndex >= 0) container.PreToolUse.splice(groupIndex, 1);
+          }
+        }
+        actions.push({ policy: policy.name, action: unchanged ? "unchanged" : "updated" });
+        continue;
+      }
+      const group = container.PreToolUse.find(
+        (candidate) => candidate?.matcher === matcher && Array.isArray(candidate.hooks),
+      );
+      if (group) group.hooks.push(entry);
+      else container.PreToolUse.push({ matcher, hooks: [entry] });
+      actions.push({ policy: policy.name, action: "installed" });
+    }
   }
 
   const serialized = `${JSON.stringify(config, null, 2)}\n`;
@@ -488,6 +615,7 @@ function expectedGuardDecision(host, vector) {
     return "allow";
   }
   if (vector.expect !== "confirm") return vector.expect;
+  if (host === "antigravity") return "force_ask";
   return host === "codex" ? "deny" : "ask";
 }
 
@@ -501,23 +629,39 @@ function verifyCommand(hostInfo, asJson) {
     }
     const guardArgs = [GUARD, module];
     if (hostInfo.host) guardArgs.push("--host", hostInfo.host);
+    const payload =
+      hostInfo.host === "antigravity"
+        ? {
+            hookEventName: "PreToolUse",
+            toolCall: {
+              id: "verify-1",
+              name: "run_command",
+              args: { CommandLine: vector.command },
+            },
+            cwd: process.cwd(),
+          }
+        : {
+            hook_event_name: "PreToolUse",
+            tool_name: "Bash",
+            tool_input: { command: vector.command },
+            cwd: process.cwd(),
+          };
     const run = spawnSync(
       process.execPath,
       guardArgs,
       {
-        input: JSON.stringify({
-          hook_event_name: "PreToolUse",
-          tool_name: "Bash",
-          tool_input: { command: vector.command },
-          cwd: process.cwd(),
-        }),
+        input: JSON.stringify(payload),
         encoding: "utf8",
       },
     );
     let got = "allow";
     if (run.stdout.trim() !== "") {
       try {
-        got = JSON.parse(run.stdout).hookSpecificOutput.permissionDecision;
+        const parsed = JSON.parse(run.stdout);
+        got =
+          hostInfo.host === "antigravity"
+            ? parsed.decision
+            : parsed.hookSpecificOutput.permissionDecision;
       } catch {
         got = "unparseable";
       }
@@ -572,7 +716,7 @@ function main() {
         "  --install   idempotent upsert of every available policy",
         "  --verify    self-test the guard pipeline and print in-session checks",
         "",
-        "  --host <name>  claude-code | codex (skip detection)",
+        "  --host <name>  claude-code | codex | cursor | antigravity (skip detection)",
         "  --dry-run      show what --install would write",
         "  --json         machine-readable output",
         "",

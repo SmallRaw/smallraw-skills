@@ -42,8 +42,9 @@ owns the host table, registration paths, matchers, and the idempotency marker:
    never by changing or bypassing the command.
 
 Installable hosts are the ones whose blocking semantics were verified: Claude Code, Codex,
-and Cursor. Every other host is scanned for an existing install but never written blindly —
-a hook that registers and silently no-ops is worse than none, because it reads as protection.
+Cursor, and Antigravity (`agy` / App / IDE, via `~/.gemini/config/hooks.json`). Every other host
+is scanned for an existing install but never written blindly — a hook that registers and silently
+no-ops is worse than none, because it reads as protection.
 
 ## When the Installer Refuses
 

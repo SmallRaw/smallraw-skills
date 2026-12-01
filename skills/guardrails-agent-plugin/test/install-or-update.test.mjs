@@ -15,6 +15,9 @@ function sandbox(context, { codex = false } = {}) {
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.CODEX_HOME;
+  delete env.CURSOR_TRACE_ID;
+  delete env.ANTIGRAVITY_AGENT;
+  delete env.ANTIGRAVITY_APP_DATA_DIR;
   if (codex) env.CODEX_HOME = path.join(home, ".codex");
   return { home, env };
 }
