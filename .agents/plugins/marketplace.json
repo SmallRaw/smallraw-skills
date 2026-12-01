@@ -1,0 +1,22 @@
+{
+  "name": "smallraw-skills",
+  "interface": {
+    "displayName": "Smallraw Skills & Guardrails"
+  },
+  "plugins": [
+    {
+      "name": "smallraw-skills",
+      "version": "1.1.0",
+      "description": "Development skills and deterministic PreToolUse security guardrails (Git, local secrets, npm supply chain, shell safety).",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

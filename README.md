@@ -1,20 +1,42 @@
 # Smallraw Skills Collection
 
-A collection of AI development skills compatible with [Claude Code](https://code.claude.com/), [Antigravity (`agy`)](https://antigravity.google/), and [OpenCode](https://opencode.ai/).
+A collection of AI development skills and deterministic security guardrails compatible with [Antigravity (`agy`)](https://antigravity.google/), [Claude Code](https://code.claude.com/), [Codex](https://openai.com/codex/), [Cursor](https://cursor.com/), and [OpenCode](https://opencode.ai/).
 
 ---
 
 ## Installation
 
+支持**按需单装某一个 Skill**（推荐给只想装单个能力的场景），也支持各家宿主的**整包插件一键安装**：
+
+### 按需单装单个 Skill（推荐）
+
+使用 [Vercel skills CLI](https://skills.sh)（跨 Antigravity / Claude Code / Codex / Cursor / OpenCode 通用，只装选中的 Skill，不会顺带装进其他 Skill 或 Hook）：
+
+```bash
+# 只安装单个 Skill（将 agy-setup 换成任意 Skill 名）
+npx skills add SmallRaw/smallraw-skills --skill agy-setup
+
+# 交互式浏览并挑选要安装的 Skill
+npx skills add SmallRaw/smallraw-skills --list
+```
+
+或使用 [Context7 skills CLI](https://context7.com)：
+
+```bash
+npx ctx7 skills install /SmallRaw/smallraw-skills agy-setup
+```
+
 ### Antigravity (`agy` CLI / App / IDE)
 
-本仓库包含 `.antigravity-plugin/plugin.json` 与根目录 `hooks.json`，一键安装后即自动加载所有 Skills 与 4 条 `PreToolUse` 安全门禁 Hook（可在 TUI 中通过 `/hooks` 查看或单独开关）：
+一键安装全套 Skills 并自动启用 4 条 `PreToolUse` 安全门禁 Hook（基于 `.antigravity-plugin/plugin.json` 与根目录 `hooks.json`，可在 TUI 中运行 `/hooks` 查看或单独开关）：
 
 ```bash
 agy plugin install https://github.com/SmallRaw/smallraw-skills
 ```
 
 ### Claude Code (Marketplace)
+
+按需逐个安装插件（安全门禁插件安装即自动注册 `PreToolUse` Hook）：
 
 ```bash
 /plugin marketplace add smallraw/smallraw-skills
@@ -31,6 +53,24 @@ agy plugin install https://github.com/SmallRaw/smallraw-skills
 /plugin install guidelines-security-npm@smallraw-skills
 /plugin install guidelines-security-shell@smallraw-skills
 /plugin install guardrails-agent-plugin@smallraw-skills
+```
+
+### OpenAI Codex
+
+```bash
+# 添加 marketplace 源
+codex plugin marketplace add https://github.com/SmallRaw/smallraw-skills
+
+# 安装插件
+codex plugin add smallraw-skills@smallraw-skills
+```
+
+### Cursor
+
+在编辑器命令中安装：
+
+```text
+/add-plugin SmallRaw/smallraw-skills
 ```
 
 各 Skill 会按其 `SKILL.md` 中的触发条件自动生效；支持手动调用的 Skill 也可以通过对应的 `/skill-name` 命令使用。
@@ -74,9 +114,14 @@ Hook 在模型之外执行，模型不能自行跳过；模型也不会在对话
 ### 手动安装
 
 ```bash
+git clone https://github.com/SmallRaw/smallraw-skills.git /tmp/smallraw-skills
+
+# Antigravity (agy / App / IDE)
+mkdir -p ~/.gemini/config/skills
+cp -r /tmp/smallraw-skills/skills/agy-setup ~/.gemini/config/skills/
+
 # Claude Code
 mkdir -p ~/.claude/skills
-git clone https://github.com/smallraw/smallraw-skills.git /tmp/smallraw-skills
 cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.claude/skills/
 
 # OpenCode
@@ -100,7 +145,6 @@ cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.config/opencode/skills/
 | [cc-setup](skills/cc-setup/) | 交互式配置 Claude Code 的 Skill 日志、HUD statusLine 等功能 | Manual |
 | [claude-account-cleanup](skills/claude-account-cleanup/) | 在 macOS 上完整审计、备份并彻底清理 Claude Code 与 Claude Desktop 旧账户信息，防止新旧账号串号 | Marketplace |
 | [codex-delegate-worker](skills/codex-delegate-worker/) | 通过私密配置的模型节点使用原生 Codex，支持 Local/Global 与会话恢复 | Marketplace |
-| [computer-use](skills/computer-use/) | 通过 Orca 操作本机可见窗口的 GUI，优先使用可完成任务的 CLI/API | Manual |
 | [excel-lite-cli](skills/excel-lite-cli/) | Excel 报表分析与数据清洗 - 处理复杂/乱序报表，自动清洗脏字符，查询/清洗/导出 | Marketplace |
 | [fractal-docs](skills/fractal-docs/) | 模块知识维护 - 保存非显然的运行约束、设计原因与验证依据，复用普通 Markdown | Marketplace |
 | [github-kb](skills/github-kb/) | GitHub 知识库 — 搜索仓库/Issue/PR/代码，生成仓库蓝图（架构分析+设计亮点+线稿图） | Marketplace |
@@ -112,7 +156,6 @@ cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.config/opencode/skills/
 | [guidelines-security-shell](skills/guidelines-security-shell/) | 破坏性 Shell 门禁 - 拦截提权、越界删除、磁盘操作与 Shell 间接层，工作区内清理零打扰 | Marketplace |
 | [mcp-lazy-cli](skills/mcp-lazy-cli/) | MCP Skill System — 按需调用 MCP servers，不预加载，节省上下文 | Marketplace |
 | [openclaw-tmux-agent](skills/openclaw-tmux-agent/) | 通过 tmux 调度多个 AI CLI 工具实例，实现持久化的多 Agent 协作 | Marketplace |
-| [orca-cli](skills/orca-cli/) | 通过 Orca CLI 管理工作树、终端、自动化、分享及内置浏览器 | Manual |
 | [rule-gardener](skills/rule-gardener/) | 项目规则园丁 - 培育项目规范有机生长 | Marketplace |
 | [skill-writing-guide](skills/skill-writing-guide/) | 配合 skill-creator 使用的 Skill 编写约束与最佳实践 | Manual |
 | [artifact-design](skills/artifact-design/) | 将技术稿、截图、调研、事件与流程设计成长文档、对比画板、时间线、Deck、原型和动效等视觉产物 | Manual |
