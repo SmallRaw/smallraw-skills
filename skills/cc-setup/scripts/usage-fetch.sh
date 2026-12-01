@@ -10,8 +10,9 @@ set -euo pipefail
 HUD_DIR="${CLAUDE_HUD_DIR:-$HOME/.claude/hud}"
 CACHE_FILE="$HUD_DIR/usage-cache.json"
 LAST_FETCH_FILE="$HUD_DIR/usage-last-fetch"
-LOCK_FILE="$HUD_DIR/usage-fetch.lock"
-CONFIG_FILE="$HOME/.claude/hud-config.json"
+DAILY_COUNT_FILE="$HUD_DIR/usage-daily-count"
+LOCK_DIR="$HUD_DIR/usage-fetch.lock.d"
+CONFIG_FILE="${CLAUDE_HUD_CONFIG:-$HOME/.claude/hud-config.json}"
 KEYCHAIN_BACKOFF_FILE="$HUD_DIR/keychain-backoff"
 
 # Claude config dir (respect CLAUDE_CONFIG_DIR env var)
@@ -20,6 +21,44 @@ CREDS_FILE="$CLAUDE_CONFIG_DIR/.credentials.json"
 LEGACY_SERVICE="Claude Code-credentials"
 
 mkdir -p "$HUD_DIR"
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+file_mtime() {
+  local path="$1"
+  if stat -f %m "$path" >/dev/null 2>&1; then
+    stat -f %m "$path" 2>/dev/null || echo 0
+  else
+    stat -c %Y "$path" 2>/dev/null || echo 0
+  fi
+}
+
+write_last_fetch() {
+  local ts="$1"
+  local tmp="${LAST_FETCH_FILE}.tmp.$$"
+  printf '%s\n' "$ts" > "$tmp" && mv "$tmp" "$LAST_FETCH_FILE"
+}
+
+read_daily_count() {
+  local today="$1"
+  if [[ ! -f "$DAILY_COUNT_FILE" ]]; then
+    echo 0
+    return
+  fi
+  local saved_date="" saved_cnt=""
+  read -r saved_date saved_cnt < "$DAILY_COUNT_FILE" 2>/dev/null || true
+  if [[ "$saved_date" == "$today" && "$saved_cnt" =~ ^[0-9]+$ ]]; then
+    echo "$saved_cnt"
+  else
+    echo 0
+  fi
+}
+
+write_daily_count() {
+  local today="$1"
+  local count="$2"
+  local tmp="${DAILY_COUNT_FILE}.tmp.$$"
+  printf '%s %s\n' "$today" "$count" > "$tmp" && mv "$tmp" "$DAILY_COUNT_FILE"
+}
 
 # ── Skip if custom API endpoint ──────────────────────────────────────────────
 base_url="${ANTHROPIC_BASE_URL:-${ANTHROPIC_API_BASE_URL:-}}"
@@ -30,33 +69,91 @@ if [[ -n "$base_url" ]]; then
   fi
 fi
 
-# ── Active hours check ────────────────────────────────────────────────────────
+# ── Load refresh config & pre-checks ─────────────────────────────────────────
+cfg_refresh_sec=1800
+cfg_max_daily=0
+hour_start=9
+hour_end=23
+
 if [[ -f "$CONFIG_FILE" ]]; then
-  hour_start=$(jq -r '.refresh.usageActiveHoursUTC8[0] // 9' "$CONFIG_FILE" 2>/dev/null || echo 9)
-  hour_end=$(jq -r '.refresh.usageActiveHoursUTC8[1] // 23' "$CONFIG_FILE" 2>/dev/null || echo 23)
-else
-  hour_start=9
-  hour_end=23
+  eval "$(jq -r '
+    @sh "cfg_refresh_sec=\(.refresh.usageRefreshSeconds // 1800)",
+    @sh "cfg_max_daily=\(.refresh.maxDailyFetches // 0)",
+    @sh "hour_start=\(.refresh.usageActiveHoursUTC8[0] // 9)",
+    @sh "hour_end=\(.refresh.usageActiveHoursUTC8[1] // 23)"
+  ' "$CONFIG_FILE" 2>/dev/null)" || true
 fi
 
-current_hour=$(TZ=Asia/Shanghai date +%H | sed 's/^0//')
-if [[ "$current_hour" -lt "$hour_start" || "$current_hour" -ge "$hour_end" ]]; then
+[[ "$cfg_refresh_sec" =~ ^[0-9]+$ ]] || cfg_refresh_sec=1800
+[[ "$cfg_max_daily" =~ ^[0-9]+$ ]] || cfg_max_daily=0
+[[ "$hour_start" =~ ^[0-9]+$ ]] || hour_start=9
+[[ "$hour_end" =~ ^[0-9]+$ ]] || hour_end=23
+
+current_hour=$((10#$(TZ=Asia/Shanghai date +%H)))
+if (( hour_start <= hour_end )); then
+  if (( current_hour < hour_start || current_hour >= hour_end )); then
+    exit 0
+  fi
+else
+  if (( current_hour < hour_start && current_hour >= hour_end )); then
+    exit 0
+  fi
+fi
+
+now=$(date +%s)
+today_utc8=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+
+last_fetch=0
+[[ -f "$LAST_FETCH_FILE" ]] && last_fetch=$(cat "$LAST_FETCH_FILE" 2>/dev/null || echo 0)
+[[ "$last_fetch" =~ ^[0-9]+$ ]] || last_fetch=0
+if (( now - last_fetch < cfg_refresh_sec )); then
   exit 0
 fi
 
-# ── Concurrency control ───────────────────────────────────────────────────────
-if [[ -f "$LOCK_FILE" ]]; then
-  lock_mtime=$(stat -f %m "$LOCK_FILE" 2>/dev/null || echo 0)
-  now=$(date +%s)
-  age=$(( now - lock_mtime ))
-  if [[ "$age" -lt 30 ]]; then
+if (( cfg_max_daily > 0 )); then
+  daily_cnt=$(read_daily_count "$today_utc8")
+  if (( daily_cnt >= cfg_max_daily )); then
     exit 0
   fi
-  rm -f "$LOCK_FILE"
 fi
 
-echo $$ > "$LOCK_FILE"
-trap 'rm -f "$LOCK_FILE"' EXIT
+# ── Atomic concurrency lock (shared across all Claude Code sessions) ──────────
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  lock_pid=""
+  [[ -f "$LOCK_DIR/pid" ]] && lock_pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+  lock_mtime=$(file_mtime "$LOCK_DIR")
+  age=$(( now - lock_mtime ))
+  if [[ "$lock_pid" =~ ^[0-9]+$ ]] && kill -0 "$lock_pid" 2>/dev/null && (( age < 120 )); then
+    exit 0
+  fi
+  if (( age < 60 )); then
+    exit 0
+  fi
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+tmp_headers=""
+trap 'rm -rf "$LOCK_DIR" "${tmp_headers:-}" 2>/dev/null || true' EXIT
+
+# ── Re-check interval & daily cap under lock (avoid TOCTOU storm) ────────────
+now=$(date +%s)
+last_fetch=0
+[[ -f "$LAST_FETCH_FILE" ]] && last_fetch=$(cat "$LAST_FETCH_FILE" 2>/dev/null || echo 0)
+[[ "$last_fetch" =~ ^[0-9]+$ ]] || last_fetch=0
+if (( now - last_fetch < cfg_refresh_sec )); then
+  exit 0
+fi
+if (( cfg_max_daily > 0 )); then
+  daily_cnt=$(read_daily_count "$today_utc8")
+  if (( daily_cnt >= cfg_max_daily )); then
+    exit 0
+  fi
+  write_daily_count "$today_utc8" $(( daily_cnt + 1 ))
+fi
+
+# Stamp attempt time immediately so concurrent sessions do not spawn duplicates
+write_last_fetch "$now"
 
 # ── Keychain service name resolution ─────────────────────────────────────────
 # Claude Code uses hashed suffix for non-default config dirs (matches claude-hud logic)
@@ -214,7 +311,6 @@ response=""
 
 # Use -w to get HTTP status code, -D for headers
 tmp_headers=$(mktemp)
-trap 'rm -f "$LOCK_FILE" "$tmp_headers"' EXIT
 
 http_output=$(curl -s --max-time 15 -w '\n%{http_code}' \
   -D "$tmp_headers" \
@@ -231,6 +327,7 @@ fi
 # ── Handle 429 rate limiting ─────────────────────────────────────────────────
 write_error_cache() {
   local error_type="$1"
+  local tmp="${CACHE_FILE}.tmp.$$"
   # Preserve lastGoodData from existing cache if available
   local last_good=""
   if [[ -f "$CACHE_FILE" ]]; then
@@ -240,14 +337,14 @@ write_error_cache() {
   if [[ -n "$last_good" && "$last_good" != "null" ]]; then
     jq -n --arg err "$error_type" --argjson now "$now_ts" --argjson lg "$last_good" \
       '{ error: $err, fetchedAt: $now, lastGoodData: $lg }' \
-      > "${CACHE_FILE}.tmp"
+      > "$tmp"
   else
     jq -n --arg err "$error_type" --argjson now "$now_ts" \
       '{ error: $err, fetchedAt: $now }' \
-      > "${CACHE_FILE}.tmp"
+      > "$tmp"
   fi
-  mv "${CACHE_FILE}.tmp" "$CACHE_FILE"
-  date +%s > "$LAST_FETCH_FILE"
+  mv "$tmp" "$CACHE_FILE"
+  write_last_fetch "$(date +%s)"
 }
 
 if [[ "$http_code" == "429" ]]; then
@@ -263,6 +360,7 @@ if [[ "$http_code" == "429" ]]; then
     last_good=$(jq -c '.lastGoodData // empty' "$CACHE_FILE" 2>/dev/null || true)
   fi
 
+  tmp_429="${CACHE_FILE}.tmp.$$"
   if [[ -n "$last_good" && "$last_good" != "null" ]]; then
     jq -n --arg plan "$plan_name" --argjson now "$now_ts" \
       --argjson count "$new_count" --argjson lg "$last_good" \
@@ -274,7 +372,7 @@ if [[ "$http_code" == "429" ]]; then
         retryAfterSec: (if $retry != "" then ($retry | tonumber? // null) else null end),
         lastGoodData: $lg,
         fetchedAt: $now
-      }' > "${CACHE_FILE}.tmp"
+      }' > "$tmp_429"
   else
     jq -n --arg plan "$plan_name" --argjson now "$now_ts" \
       --argjson count "$new_count" --arg retry "$retry_after" \
@@ -284,10 +382,10 @@ if [[ "$http_code" == "429" ]]; then
         rateLimitedCount: $count,
         retryAfterSec: (if $retry != "" then ($retry | tonumber? // null) else null end),
         fetchedAt: $now
-      }' > "${CACHE_FILE}.tmp"
+      }' > "$tmp_429"
   fi
-  mv "${CACHE_FILE}.tmp" "$CACHE_FILE"
-  date +%s > "$LAST_FETCH_FILE"
+  mv "$tmp_429" "$CACHE_FILE"
+  write_last_fetch "$(date +%s)"
   exit 0
 fi
 
@@ -315,6 +413,7 @@ fi
 
 # ── Parse and write cache ─────────────────────────────────────────────────────
 # Success — store data and also as lastGoodData for rate-limit resilience
+tmp_ok="${CACHE_FILE}.tmp.$$"
 echo "$response" | jq --arg plan "$plan_name" --argjson now "$now_ts" '
 {
   planName: $plan,
@@ -331,7 +430,7 @@ echo "$response" | jq --arg plan "$plan_name" --argjson now "$now_ts" '
     fiveHourResetAt: (.five_hour.resets_at // null),
     sevenDayResetAt: (.seven_day.resets_at // null)
   }
-}' > "${CACHE_FILE}.tmp" && mv "${CACHE_FILE}.tmp" "$CACHE_FILE"
+}' > "$tmp_ok" && mv "$tmp_ok" "$CACHE_FILE"
 
 # ── Write timestamp ───────────────────────────────────────────────────────────
-date +%s > "$LAST_FETCH_FILE"
+write_last_fetch "$(date +%s)"

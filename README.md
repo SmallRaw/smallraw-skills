@@ -87,6 +87,7 @@ cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.config/opencode/skills/
 | Skill | Description | Installation |
 |-------|-------------|--------------|
 | [agent-farm-delegation](skills/agent-farm-delegation/) | 将范围明确的小任务委托给 ACPX、Pi、Codex 或本地 ACP worker | Manual |
+| [agy-setup](skills/agy-setup/) | 交互式配置 Antigravity CLI（agy）的叠加式 5h/7d 额度 statusLine（混合 stdin.quota + 超低频 /usage 兜底） | Manual |
 | [app-analyzer](skills/app-analyzer/) | 分析和逆向 macOS `.app` 的技术栈、Bundle、资源与二进制 | Manual |
 | [cc-setup](skills/cc-setup/) | 交互式配置 Claude Code 的 Skill 日志、HUD statusLine 等功能 | Manual |
 | [claude-account-cleanup](skills/claude-account-cleanup/) | 在 macOS 上完整审计、备份并彻底清理 Claude Code 与 Claude Desktop 旧账户信息，防止新旧账号串号 | Marketplace |

@@ -29,7 +29,7 @@ eval "$(echo "$input" | jq -r '
 effort=$(jq -r '.effortLevel // ""' "$HOME/.claude/settings.json" 2>/dev/null)
 
 # ── Config ──────────────────────────────────────────────────────────────────
-HUD_CONFIG="$HOME/.claude/hud-config.json"
+HUD_CONFIG="${CLAUDE_HUD_CONFIG:-$HOME/.claude/hud-config.json}"
 HUD_DIR="${CLAUDE_HUD_DIR:-$HOME/.claude/hud}"
 SESS_DIR="$HUD_DIR/sessions"
 cfg_showTools="false"
@@ -41,6 +41,9 @@ cfg_showConfigCounts="false"
 cfg_showSkills="false"
 cfg_transcriptRefresh=5
 cfg_usageRefresh=1800
+cfg_maxDailyFetches=0
+cfg_usageHourStart=9
+cfg_usageHourEnd=23
 cfg_pathLevels=1
 
 if [ -f "$HUD_CONFIG" ]; then
@@ -54,9 +57,17 @@ if [ -f "$HUD_CONFIG" ]; then
     @sh "cfg_showSkills=\(.display.showSkills // false)",
     @sh "cfg_transcriptRefresh=\(.refresh.transcriptRefreshSeconds // 5)",
     @sh "cfg_usageRefresh=\(.refresh.usageRefreshSeconds // 1800)",
+    @sh "cfg_maxDailyFetches=\(.refresh.maxDailyFetches // 0)",
+    @sh "cfg_usageHourStart=\(.refresh.usageActiveHoursUTC8[0] // 9)",
+    @sh "cfg_usageHourEnd=\(.refresh.usageActiveHoursUTC8[1] // 23)",
     @sh "cfg_pathLevels=\(.pathLevels // 1)"
   ' "$HUD_CONFIG" 2>/dev/null)" || true
 fi
+
+[[ "$cfg_usageRefresh" =~ ^[0-9]+$ ]] || cfg_usageRefresh=1800
+[[ "$cfg_maxDailyFetches" =~ ^[0-9]+$ ]] || cfg_maxDailyFetches=0
+[[ "$cfg_usageHourStart" =~ ^[0-9]+$ ]] || cfg_usageHourStart=9
+[[ "$cfg_usageHourEnd" =~ ^[0-9]+$ ]] || cfg_usageHourEnd=23
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -461,17 +472,47 @@ if [ -n "$transcript_path" ] && [ -n "$session_id" ]; then
   [ -f "$scan_ts_file" ] && last_scan=$(cat "$scan_ts_file" 2>/dev/null || echo 0)
   [[ "$last_scan" =~ ^[0-9]+$ ]] || last_scan=0
   if [ $(( now_ts - last_scan )) -ge "$cfg_transcriptRefresh" ]; then
-    /bin/bash "$SCRIPT_DIR/scan-transcript.sh" "$transcript_path" "$session_id" &>/dev/null & disown
+    /bin/bash "$SCRIPT_DIR/scan-transcript.sh" "$transcript_path" "$session_id" </dev/null >/dev/null 2>&1 & disown
   fi
 fi
 
-# Usage fetch
+# Usage fetch (shared single source across all Claude Code sessions)
 if [ "$cfg_showUsage" = "true" ]; then
-  last_fetch=0
-  [ -f "$HUD_DIR/usage-last-fetch" ] && last_fetch=$(cat "$HUD_DIR/usage-last-fetch" 2>/dev/null || echo 0)
-  [[ "$last_fetch" =~ ^[0-9]+$ ]] || last_fetch=0
-  if [ $(( now_ts - last_fetch )) -ge "$cfg_usageRefresh" ]; then
-    /bin/bash "$SCRIPT_DIR/usage-fetch.sh" &>/dev/null & disown
+  lock_active=false
+  if [ -d "$HUD_DIR/usage-fetch.lock.d" ]; then
+    lock_mtime=$(stat -f %m "$HUD_DIR/usage-fetch.lock.d" 2>/dev/null || stat -c %Y "$HUD_DIR/usage-fetch.lock.d" 2>/dev/null || echo 0)
+    [[ "$lock_mtime" =~ ^[0-9]+$ ]] || lock_mtime=0
+    [ $(( now_ts - lock_mtime )) -lt 60 ] && lock_active=true
+  fi
+
+  in_window=false
+  current_hour=$((10#$(TZ=Asia/Shanghai date +%H)))
+  if [ "$cfg_usageHourStart" -le "$cfg_usageHourEnd" ]; then
+    [ "$current_hour" -ge "$cfg_usageHourStart" ] && [ "$current_hour" -lt "$cfg_usageHourEnd" ] && in_window=true
+  else
+    if [ "$current_hour" -ge "$cfg_usageHourStart" ] || [ "$current_hour" -lt "$cfg_usageHourEnd" ]; then
+      in_window=true
+    fi
+  fi
+
+  if ! $lock_active && $in_window; then
+    last_fetch=0
+    [ -f "$HUD_DIR/usage-last-fetch" ] && last_fetch=$(cat "$HUD_DIR/usage-last-fetch" 2>/dev/null || echo 0)
+    [[ "$last_fetch" =~ ^[0-9]+$ ]] || last_fetch=0
+    if [ $(( now_ts - last_fetch )) -ge "$cfg_usageRefresh" ]; then
+      under_cap=true
+      if [ "$cfg_maxDailyFetches" -gt 0 ] && [ -f "$HUD_DIR/usage-daily-count" ]; then
+        today_utc8=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+        saved_date="" saved_cnt=""
+        read -r saved_date saved_cnt < "$HUD_DIR/usage-daily-count" 2>/dev/null || true
+        if [ "$saved_date" = "$today_utc8" ] && [[ "$saved_cnt" =~ ^[0-9]+$ ]] && [ "$saved_cnt" -ge "$cfg_maxDailyFetches" ]; then
+          under_cap=false
+        fi
+      fi
+      if $under_cap; then
+        /bin/bash "$SCRIPT_DIR/usage-fetch.sh" </dev/null >/dev/null 2>&1 & disown
+      fi
+    fi
   fi
 fi
 

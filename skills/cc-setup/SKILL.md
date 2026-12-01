@@ -67,7 +67,7 @@ disable-model-invocation: true
 
 **运行时状态目录**：脚本产生的一切状态都在 `~/.claude/hud/` 下（可用环境变量 `CLAUDE_HUD_DIR` 覆盖）：
 `sessions/<session_id>.json` 会话缓存、`sessions/<session_id>.scan-ts` 扫描时间戳、`sessions/<session_id>.git` git 统计缓存（3 秒）、
-`usage-cache.json` / `usage-last-fetch` / `keychain-backoff` 用量抓取状态。**脚本绝不能往项目目录写任何文件**。
+`usage-cache.json` / `usage-last-fetch` / `usage-daily-count` / `usage-fetch.lock.d/` / `keychain-backoff` 全局共享用量抓取状态（多会话共用原子锁、冷却时间戳与可选 `refresh.maxDailyFetches` 日上限，避免多实例并发轮询）。**脚本绝不能往项目目录写任何文件**。
 
 ## Gotchas
 
