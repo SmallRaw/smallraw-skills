@@ -9,7 +9,12 @@ const MAX_INPUT_BYTES = 1024 * 1024;
 const PRIVILEGE_ESCALATION = new Set(["sudo", "su", "doas"]);
 const SSH_CLIENTS = new Set(["ssh", "autossh", "mosh", "slogin"]);
 const SMALLSSH_CLIENTS = new Set(["smallssh", "ssh-client"]);
-const SMALLSSH_VALUE_FLAGS = new Set(["--client", "--data-dir", "--broker-key", "--read-root"]);
+const SMALLSSH_VALUE_FLAGS = new Set([
+  "--client", "-client",
+  "--data-dir", "-data-dir",
+  "--broker-key", "-broker-key",
+  "--read-root", "-read-root",
+]);
 const SSH_VALUE_FLAGS = new Set([
   "B", "b", "c", "D", "E", "e", "F", "I", "i", "J", "L", "l",
   "m", "O", "o", "P", "p", "Q", "R", "S", "W", "w",
@@ -173,7 +178,11 @@ function skipSubstitution(source, start) {
 
 function opensSubstitution(source, index, quote) {
   if (quote === "'") return false;
-  return source[index] === "`" || (source[index] === "$" && source[index + 1] === "(");
+  if (source[index] === "`" || (source[index] === "$" && source[index + 1] === "(")) return true;
+  if (quote === "" && (source[index] === "<" || source[index] === ">") && source[index + 1] === "(") {
+    return true;
+  }
+  return false;
 }
 
 function tokenize(segment) {
@@ -207,6 +216,15 @@ function tokenize(segment) {
     }
     if (character === "'" || character === '"') {
       quote = character;
+      continue;
+    }
+    // Split unquoted redirection operators attached to a preceding word
+    // (`echo x>/etc/hosts`, `sh<<<"sudo id"`) while keeping `2>/dev/null` and
+    // `>/etc/hosts` as single redirection tokens so downstream operand filters
+    // (`pkill`, `rm`, `redirectTargets`) see redirections distinctly from args.
+    if ((character === ">" || character === "<") && token && !/^\d*[<>]*$/u.test(token)) {
+      tokens.push(token);
+      token = character;
       continue;
     }
     if (/\s/u.test(character)) {
@@ -296,6 +314,8 @@ function commandSegments(command) {
   const segments = [];
   let segment = "";
   let quote = "";
+  let subshellDepth = 0;
+  let braceDepth = 0;
 
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
@@ -343,6 +363,33 @@ function commandSegments(command) {
       index = newline - 1;
       continue;
     }
+    // Subshell `( ... )` and brace group `{ ...; }` delimiters at command
+    // position unwrap cleanly without touching `arr=(a b)` or `echo {a,b}`.
+    if (character === "(" && segment.trim() === "") {
+      subshellDepth += 1;
+      continue;
+    }
+    if (character === ")" && subshellDepth > 0) {
+      subshellDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
+    if (character === "{" && segment.trim() === "" && /[\s\n]/u.test(command[index + 1] ?? "")) {
+      braceDepth += 1;
+      continue;
+    }
+    if (
+      character === "}" &&
+      braceDepth > 0 &&
+      (segment.trim() === "" || /[\s;]/u.test(command[index - 1] ?? "")) &&
+      (index + 1 >= command.length || /[\s;\n|&)]/u.test(command[index + 1]))
+    ) {
+      braceDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
     const pair = command.slice(index, index + 2);
     if (character === "\n" || character === ";" || character === "|" || character === "&") {
       if (segment.trim()) segments.push(segment.trim());
@@ -357,24 +404,51 @@ function commandSegments(command) {
 }
 
 function stripInvocationPrefixes(tokens) {
+  let list = tokens.slice();
   let index = 0;
   let changed = true;
-  while (changed && index < tokens.length) {
+  while (changed && index < list.length) {
     changed = false;
-    if (tokens[index] === "command" || tokens[index] === "nohup" || tokens[index] === "nice" || tokens[index] === "caffeinate") {
+    if (
+      list[index] === "command" ||
+      list[index] === "builtin" ||
+      list[index] === "nohup" ||
+      list[index] === "nice" ||
+      list[index] === "caffeinate"
+    ) {
       index += 1;
+      while (index < list.length && list[index] === "--") index += 1;
       changed = true;
       continue;
     }
-    if (tokens[index] === "timeout" && /^\d/u.test(tokens[index + 1] ?? "")) {
+    if (list[index] === "time") {
+      index += 1;
+      while (index < list.length && list[index] === "-p") index += 1;
+      changed = true;
+      continue;
+    }
+    if (list[index] === "exec") {
+      index += 1;
+      while (index < list.length && list[index].startsWith("-")) {
+        const opt = list[index];
+        if (opt === "--") {
+          index += 1;
+          break;
+        }
+        index += opt === "-a" ? 2 : 1;
+      }
+      changed = true;
+      continue;
+    }
+    if (list[index] === "timeout" && /^\d/u.test(list[index + 1] ?? "")) {
       index += 2;
       changed = true;
       continue;
     }
-    if (tokens[index] === "xargs") {
+    if (list[index] === "xargs") {
       index += 1;
-      while (index < tokens.length && tokens[index].startsWith("-")) {
-        const option = tokens[index];
+      while (index < list.length && list[index].startsWith("-")) {
+        const option = list[index];
         if (
           ["-E", "-I", "-L", "-n", "-P", "-s", "--delimiter", "--eof", "--max-args", "--max-chars", "--max-lines", "--max-procs", "--replace"].includes(option)
         ) {
@@ -386,23 +460,38 @@ function stripInvocationPrefixes(tokens) {
       changed = true;
       continue;
     }
-    if (tokens[index] === "env") {
+    if (list[index] === "env") {
       index += 1;
       while (
-        index < tokens.length &&
-        (tokens[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index]))
+        index < list.length &&
+        (list[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index]))
       ) {
+        const flag = list[index];
+        if (flag === "-S" || flag === "--split-string") {
+          const splitArg = list[index + 1] ?? "";
+          const splitTokens = tokenize(splitArg) ?? [];
+          list = [...splitTokens, ...list.slice(index + 2)];
+          index = 0;
+          break;
+        }
+        if (flag.startsWith("--split-string=")) {
+          const splitArg = flag.slice("--split-string=".length);
+          const splitTokens = tokenize(splitArg) ?? [];
+          list = [...splitTokens, ...list.slice(index + 1)];
+          index = 0;
+          break;
+        }
         index += 1;
       }
       changed = true;
       continue;
     }
-    while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index])) {
+    while (index < list.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index])) {
       index += 1;
       changed = true;
     }
   }
-  return tokens.slice(index);
+  return list.slice(index);
 }
 
 // Commands routinely park a path in a variable and use it a few segments
@@ -848,7 +937,7 @@ const COPY_VERBS = new Set(["cp", "mv", "rsync", "install", "ln"]);
 function redirectTargets(tokens) {
   const targets = [];
   for (let index = 0; index < tokens.length; index += 1) {
-    const match = /^\d?>>?\|?(.*)$/u.exec(tokens[index]);
+    const match = /^\d*>>?\|?(.*)$/u.exec(tokens[index]);
     if (!match) continue;
     // `2>&1` points at a descriptor, and /dev/null is not a file anyone loses.
     let target = match[1];
@@ -1679,6 +1768,15 @@ function evaluateSegment(segment, context) {
     const interactive = args.some(
       (value) => value === "-i" || (/^-[A-Za-z]+$/u.test(value) && value.includes("i")),
     );
+    const hasHereString = args.some((value) => value.startsWith("<<<"));
+    const hasProcSub = args.some((value) => /^<\(/u.test(value));
+    if (hasHereString || hasProcSub) {
+      return deny(
+        "shell-indirection",
+        `${executable} 通过 ${hasHereString ? "<<<" : "进程替换"} 读取动态命令，无法静态审查。`,
+        "直接执行内层命令，或提供明确的脚本文件。",
+      );
+    }
     if (args.length === 0 || (interactive && commandFlag < 0)) {
       return deny(
         "shell-indirection",

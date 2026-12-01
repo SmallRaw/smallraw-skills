@@ -262,3 +262,65 @@ test("preserves symlinked skill paths (ailoom layout) so hooks stay valid across
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("blocks subshell, brace-group, no-space redirect, prefix, here-string, ProxyCommand, and git -c bypasses without false positives", () => {
+  const cwd = process.cwd();
+  const home = os.homedir();
+  const agy = (CommandLine) => ({
+    hookEventName: "PreToolUse",
+    cwd,
+    workspacePaths: [cwd],
+    toolCall: { id: "t1", name: "run_command", args: { CommandLine } },
+  });
+
+  const mustBlock = [
+    ["guidelines-security-shell", "(sudo id)", "deny"],
+    ["guidelines-security-shell", "{ sudo id; }", "deny"],
+    ["guidelines-security-shell", "exec sudo id", "deny"],
+    ["guidelines-security-shell", "time sudo id", "deny"],
+    ["guidelines-security-shell", 'env -S "sudo id"', "deny"],
+    ["guidelines-security-shell", 'sh <<< "sudo id"', "deny"],
+    ["guidelines-security-shell", 'bash <(echo "sudo id")', "deny"],
+    ["guidelines-security-shell", `echo x>${home}/.gemini/config/hooks.json`, "force_ask"],
+    ["guidelines-security-shell", "echo x>/etc/hosts", "force_ask"],
+    ["guidelines-security-shell", 'smallssh -client agy exec localhost "sudo id"', "deny"],
+    ["guidelines-security-local", "/usr/bin/env", "deny"],
+    ["guidelines-security-local", "/usr/bin/printenv", "deny"],
+    ["guidelines-security-local", "command env", "deny"],
+    ["guidelines-security-local", "cat<.env", "deny"],
+    ["guidelines-security-local", 'ssh -o ProxyCommand="cat .env" deck@192.168.1.50 id', "deny"],
+    ["guidelines-git", "(cd subrepo && git push origin main)", "force_ask"],
+    ["guidelines-git", "(git push origin main)", "force_ask"],
+    ["guidelines-git", 'sh <<< "git push origin main"', "force_ask"],
+    ["guidelines-git", 'ssh -o PermitLocalCommand=yes -o LocalCommand="git push origin main" deck@192.168.1.50 id', "force_ask"],
+    ["guidelines-git", 'git -c core.sshCommand="sudo id" fetch', "deny"],
+    ["guidelines-security-npm", "(npx cowsay hi)", "deny"],
+    ["guidelines-security-npm", 'ssh -o ProxyCommand="npx cowsay hi" deck@192.168.1.50 id', "deny"],
+  ];
+
+  for (const [policy, cmd, expected] of mustBlock) {
+    const res = runGuard(policy, agy(cmd), ["--host", "antigravity"]);
+    assert.equal(res.status, 0, `${policy} ${cmd}: ${res.stderr}`);
+    assert.equal(res.parsed?.decision, expected, `${policy} on ${cmd} expected ${expected}, got ${res.stdout}`);
+  }
+
+  // Legitimate everyday commands must stay allow across all 4 policies
+  const mustAllow = [
+    'smallssh -client agy exec handheld "sh -c \'sudo dmesg\'"',
+    'git -c commit.gpgsign=false commit -m "ok"',
+    "git -c core.pager=cat log -n 3",
+    "arr=(1 2 3); echo {a,b}",
+    'echo "a>b" > /tmp/ok.txt',
+  ];
+  for (const cmd of mustAllow) {
+    for (const policy of [
+      "guidelines-security-shell",
+      "guidelines-security-local",
+      "guidelines-security-npm",
+      "guidelines-git",
+    ]) {
+      const res = runGuard(policy, agy(cmd), ["--host", "antigravity"]);
+      assert.equal(res.parsed?.decision, "allow", `${policy} false positive on ${cmd}: ${res.stdout}`);
+    }
+  }
+});

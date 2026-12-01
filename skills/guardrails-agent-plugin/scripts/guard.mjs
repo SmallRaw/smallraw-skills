@@ -485,8 +485,11 @@ function substitutionBodies(command) {
       continue;
     }
     const opens =
-      quote !== "'" &&
-      (character === "`" || (character === "$" && command[index + 1] === "("));
+      (quote !== "'" &&
+        (character === "`" || (character === "$" && command[index + 1] === "("))) ||
+      (quote === "" &&
+        (character === "<" || character === ">") &&
+        command[index + 1] === "(");
     if (opens) {
       const end = closingIndex(command, index);
       if (end !== -1) {
@@ -559,9 +562,16 @@ function namesNoCommand(payload) {
 
 const REMOTE_SSH_CLIENTS = new Set(["ssh", "autossh", "mosh", "slogin"]);
 const SMALLSSH_CLIENTS = new Set(["smallssh", "ssh-client"]);
-const SMALLSSH_VALUE_FLAGS = new Set(["--client", "--data-dir", "--broker-key", "--read-root"]);
-const PREFIX_WRAPPERS = new Set(["command", "nohup", "nice", "time", "timeout", "stdbuf", "env"]);
+const SMALLSSH_VALUE_FLAGS = new Set([
+  "--client", "-client",
+  "--data-dir", "-data-dir",
+  "--broker-key", "-broker-key",
+  "--read-root", "-read-root",
+]);
+const PREFIX_WRAPPERS = new Set(["command", "builtin", "exec", "nohup", "nice", "time", "timeout", "stdbuf", "env"]);
 const ADB_VALUE_FLAGS = new Set(["-s", "-H", "-P", "-L", "-t"]);
+const SHELL_HERE_STRING =
+  /\b(?:ba|da|k|z)?sh(?:\s+-[A-Za-z]+)*\s+<<<\s*(?:'([^']*)'|"([^"]*)"|(\S+))/gu;
 
 // Split a shell line into top-level command segments without breaking inside
 // quotes, escapes, or command substitutions. Used only to tell whether a
@@ -572,6 +582,8 @@ function splitShellSegments(source) {
   let current = "";
   let quote = "";
   let escaped = false;
+  let subshellDepth = 0;
+  let braceDepth = 0;
 
   for (let index = 0; index < source.length; index += 1) {
     const ch = source[index];
@@ -586,7 +598,10 @@ function splitShellSegments(source) {
       escaped = true;
       continue;
     }
-    if (quote !== "'" && (ch === "`" || (ch === "$" && next === "("))) {
+    if (
+      (quote !== "'" && (ch === "`" || (ch === "$" && next === "("))) ||
+      (quote === "" && (ch === "<" || ch === ">") && next === "(")
+    ) {
       const end = closingIndex(source, index);
       if (end !== -1) {
         current += source.slice(index, end);
@@ -606,6 +621,31 @@ function splitShellSegments(source) {
     }
     if (ch === "#" && (current === "" || /\s$/u.test(current))) {
       while (index < source.length && source[index] !== "\n") index += 1;
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "(" && current.trim() === "") {
+      subshellDepth += 1;
+      continue;
+    }
+    if (ch === ")" && subshellDepth > 0) {
+      subshellDepth -= 1;
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "{" && current.trim() === "" && /[\s\n]/u.test(next ?? "")) {
+      braceDepth += 1;
+      continue;
+    }
+    if (
+      ch === "}" &&
+      braceDepth > 0 &&
+      (current.trim() === "" || /[\s;]/u.test(source[index - 1] ?? "")) &&
+      (index + 1 >= source.length || /[\s;\n|&)]/u.test(next ?? ""))
+    ) {
+      braceDepth -= 1;
       if (current.trim()) segments.push(current.trim());
       current = "";
       continue;
@@ -632,12 +672,12 @@ function splitShellSegments(source) {
   return segments;
 }
 
-function leadingWords(segment) {
+function leadingWords(segment, limit = 12) {
   const words = [];
   let token = "";
   let quote = "";
   let escaped = false;
-  for (let index = 0; index < segment.length && words.length < 12; index += 1) {
+  for (let index = 0; index < segment.length && words.length < limit; index += 1) {
     const ch = segment[index];
     if (escaped) {
       token += ch;
@@ -713,6 +753,30 @@ function isRemoteTransportSegment(segment) {
   return false;
 }
 
+// OpenSSH `-o ProxyCommand=...` and `-o LocalCommand=...` execute on THIS
+// machine even when SSH targets a remote host. Extract them here so git, npm,
+// and local-secrets policies see them too, not only guidelines-security-shell.
+function sshLocalOptionCommands(segment) {
+  const commands = [];
+  const words = leadingWords(segment, 64);
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    let optRaw = null;
+    if (word === "-o") {
+      optRaw = words[index + 1] ?? "";
+      index += 1;
+    } else if (word.startsWith("-o") && word.length > 2) {
+      optRaw = word.slice(2);
+    }
+    if (!optRaw) continue;
+    const match = /^(proxycommand|localcommand)(?:\s*=\s*|\s+)(.*)$/iu.exec(optRaw.trim());
+    if (!match) continue;
+    const cmd = match[2].trim().replace(/^["']|["']$/gu, "");
+    if (cmd && cmd.toLowerCase() !== "none") commands.push(cmd);
+  }
+  return commands;
+}
+
 function wrappedCommands(command, depth = 0) {
   const payloads = [];
   let unreadable = false;
@@ -721,11 +785,12 @@ function wrappedCommands(command, depth = 0) {
 
   const found = [];
   for (const segment of splitShellSegments(shellSource)) {
-    // Remote ssh / adb shell arguments run on the remote host or handheld, not
-    // locally — do not extract `sh -c '...'` from them as local commands.
-    // Self-targeted SSH is denied separately by guidelines-security-shell.
-    // Substitutions (`$(...)` / backticks outside single quotes) still execute
-    // locally before ssh/adb connects, so always inspect them below.
+    // Remote ssh / adb shell / smallssh exec arguments run on the remote host or
+    // handheld, not locally — do not extract `sh -c '...'` from them as local
+    // commands. Self-targeted SSH is denied separately by guidelines-security-shell.
+    // Substitutions (`$(...)` / backticks outside single quotes) and OpenSSH
+    // `-o ProxyCommand` / `-o LocalCommand` still execute locally, so always
+    // inspect them across all policies.
     if (!isRemoteTransportSegment(segment)) {
       SHELL_DASH_C.lastIndex = 0;
       for (const match of segment.matchAll(SHELL_DASH_C)) {
@@ -733,6 +798,14 @@ function wrappedCommands(command, depth = 0) {
         if (literal === undefined) unreadable = true;
         else found.push(literal);
       }
+      SHELL_HERE_STRING.lastIndex = 0;
+      for (const match of segment.matchAll(SHELL_HERE_STRING)) {
+        const literal = match[1] ?? match[2];
+        if (literal === undefined) unreadable = true;
+        else found.push(literal);
+      }
+    } else {
+      found.push(...sshLocalOptionCommands(segment));
     }
     found.push(...substitutionBodies(segment));
   }

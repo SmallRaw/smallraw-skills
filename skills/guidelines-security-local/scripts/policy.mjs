@@ -518,6 +518,11 @@ function shellTokens(command) {
       quote = character;
       continue;
     }
+    if ((character === "<" || character === ">") && token && !/^\d*[<>]*$/u.test(token)) {
+      tokens.push(token);
+      token = character;
+      continue;
+    }
     if (/\s/u.test(character) || [";", "|", "&"].includes(character)) {
       if (token) {
         tokens.push(token);
@@ -536,6 +541,8 @@ function commandSegments(command) {
   let segment = "";
   let quote = "";
   let escaped = false;
+  let subshellDepth = 0;
+  let braceDepth = 0;
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
     if (escaped) {
@@ -556,6 +563,31 @@ function commandSegments(command) {
     if (character === "'" || character === '"') {
       segment += character;
       quote = character;
+      continue;
+    }
+    if (character === "(" && segment.trim() === "") {
+      subshellDepth += 1;
+      continue;
+    }
+    if (character === ")" && subshellDepth > 0) {
+      subshellDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
+    if (character === "{" && segment.trim() === "" && /[\s\n]/u.test(command[index + 1] ?? "")) {
+      braceDepth += 1;
+      continue;
+    }
+    if (
+      character === "}" &&
+      braceDepth > 0 &&
+      (segment.trim() === "" || /[\s;]/u.test(command[index - 1] ?? "")) &&
+      (index + 1 >= command.length || /[\s;\n|&)]/u.test(command[index + 1]))
+    ) {
+      braceDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
       continue;
     }
     const pair = command.slice(index, index + 2);
@@ -838,14 +870,15 @@ function evaluateCommand(command, cwd) {
   // inside `grep -iE "init|env|filter"` make `env` look like its own command,
   // and a search through source for the word turns into an environment dump.
   const skeleton = quotedSpansBlanked(command);
+  const cmdStart = "(?:^|[;\\n&|])\\s*(?:(?:\\(|\\{\\s+)\\s*)?(?:(?:command|builtin|exec|time)\\s+)*(?:/[^\\s;&|]*/)?";
   if (
     // Only invocations that print the environment: bare `env`/`set` (or `env` with
     // only flags) dump variables; `env VAR=x cmd` and `set -e` do not. For ps, env
     // display is BSD-style dashless `e` or capital `-E`, not `-e`/`-ef` (select all).
-    /(?:^|[;\n&|]\s*)env(?:\s+-[^\s;&|]*)*\s*(?:$|[;\n&|])/iu.test(skeleton) ||
-    /(?:^|[;\n&|]\s*)set\s*(?:$|[;\n&|])/iu.test(skeleton) ||
-    /(?:^|[;\n&|]\s*)printenv(?:\s|$)/iu.test(skeleton) ||
-    /(?:^|[;\n&|]\s*)export\s+-p(?:\s|$)/iu.test(skeleton) ||
+    new RegExp(`${cmdStart}env(?:\\s+-[^\\s;&|]*)*\\s*(?:$|[;\\n&|)])`, "iu").test(skeleton) ||
+    new RegExp(`${cmdStart}set\\s*(?:$|[;\\n&|)])`, "iu").test(skeleton) ||
+    new RegExp(`${cmdStart}printenv(?:\\s|$|[;\\n&|)])`, "iu").test(skeleton) ||
+    new RegExp(`${cmdStart}export\\s+-p(?:\\s|$|[;\\n&|)])`, "iu").test(skeleton) ||
     /\/proc\/(?:self|\d+)\/environ/iu.test(command) ||
     // Inline-eval bodies may contain quoted `;`, so match inside one quoted or
     // whitespace-free argument rather than stopping at shell separators.

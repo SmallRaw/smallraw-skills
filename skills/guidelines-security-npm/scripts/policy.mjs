@@ -217,6 +217,8 @@ function commandSegments(command) {
   let segment = "";
   let quote = "";
   let escaped = false;
+  let subshellDepth = 0;
+  let braceDepth = 0;
 
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
@@ -240,6 +242,31 @@ function commandSegments(command) {
       quote = character;
       continue;
     }
+    if (character === "(" && segment.trim() === "") {
+      subshellDepth += 1;
+      continue;
+    }
+    if (character === ")" && subshellDepth > 0) {
+      subshellDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
+    if (character === "{" && segment.trim() === "" && /[\s\n]/u.test(command[index + 1] ?? "")) {
+      braceDepth += 1;
+      continue;
+    }
+    if (
+      character === "}" &&
+      braceDepth > 0 &&
+      (segment.trim() === "" || /[\s;]/u.test(command[index - 1] ?? "")) &&
+      (index + 1 >= command.length || /[\s;\n|&)]/u.test(command[index + 1]))
+    ) {
+      braceDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
     const pair = command.slice(index, index + 2);
     if (character === "\n" || character === ";" || character === "|" || character === "&") {
       if (segment.trim()) segments.push(segment.trim());
@@ -254,27 +281,72 @@ function commandSegments(command) {
 }
 
 function stripInvocationPrefixes(tokens) {
+  let list = tokens.slice();
   let index = 0;
-  if (tokens[index] === "command") index += 1;
-  if (tokens[index] === "env") {
-    index += 1;
-    while (
-      index < tokens.length &&
-      (tokens[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index]))
-    ) {
+  let changed = true;
+  while (changed && index < list.length) {
+    changed = false;
+    if (["command", "builtin", "nohup", "nice", "caffeinate"].includes(list[index])) {
       index += 1;
+      while (index < list.length && list[index] === "--") index += 1;
+      changed = true;
+      continue;
+    }
+    if (list[index] === "time") {
+      index += 1;
+      while (index < list.length && list[index] === "-p") index += 1;
+      changed = true;
+      continue;
+    }
+    if (list[index] === "exec") {
+      index += 1;
+      while (index < list.length && list[index].startsWith("-")) {
+        const opt = list[index];
+        if (opt === "--") {
+          index += 1;
+          break;
+        }
+        index += opt === "-a" ? 2 : 1;
+      }
+      changed = true;
+      continue;
+    }
+    if (list[index] === "env") {
+      index += 1;
+      while (
+        index < list.length &&
+        (list[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index]))
+      ) {
+        const flag = list[index];
+        if (flag === "-S" || flag === "--split-string") {
+          const splitTokens = tokenize(list[index + 1] ?? "") ?? [];
+          list = [...splitTokens, ...list.slice(index + 2)];
+          index = 0;
+          break;
+        }
+        if (flag.startsWith("--split-string=")) {
+          const splitTokens = tokenize(flag.slice("--split-string=".length)) ?? [];
+          list = [...splitTokens, ...list.slice(index + 1)];
+          index = 0;
+          break;
+        }
+        index += 1;
+      }
+      changed = true;
+      continue;
+    }
+    while (index < list.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index])) {
+      index += 1;
+      changed = true;
     }
   }
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index])) {
-    index += 1;
-  }
   if (
-    path.basename(tokens[index] ?? "").split("@")[0].toLowerCase() === "corepack" &&
-    PACKAGE_MANAGERS.has((tokens[index + 1] ?? "").split("@")[0].toLowerCase())
+    path.basename(list[index] ?? "").split("@")[0].toLowerCase() === "corepack" &&
+    PACKAGE_MANAGERS.has((list[index + 1] ?? "").split("@")[0].toLowerCase())
   ) {
     index += 1;
   }
-  return tokens.slice(index);
+  return list.slice(index);
 }
 
 function scriptsDisabledByEnvironment(tokens, manager) {

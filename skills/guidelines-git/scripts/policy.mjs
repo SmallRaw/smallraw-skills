@@ -179,6 +179,8 @@ function commandSegments(command) {
   let segment = "";
   let quote = "";
   let escaped = false;
+  let subshellDepth = 0;
+  let braceDepth = 0;
 
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
@@ -202,6 +204,31 @@ function commandSegments(command) {
       quote = character;
       continue;
     }
+    if (character === "(" && segment.trim() === "") {
+      subshellDepth += 1;
+      continue;
+    }
+    if (character === ")" && subshellDepth > 0) {
+      subshellDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
+    if (character === "{" && segment.trim() === "" && /[\s\n]/u.test(command[index + 1] ?? "")) {
+      braceDepth += 1;
+      continue;
+    }
+    if (
+      character === "}" &&
+      braceDepth > 0 &&
+      (segment.trim() === "" || /[\s;]/u.test(command[index - 1] ?? "")) &&
+      (index + 1 >= command.length || /[\s;\n|&)]/u.test(command[index + 1]))
+    ) {
+      braceDepth -= 1;
+      if (segment.trim()) segments.push(segment.trim());
+      segment = "";
+      continue;
+    }
     const pair = command.slice(index, index + 2);
     if (character === "\n" || character === ";" || character === "|" || character === "&") {
       if (segment.trim()) segments.push(segment.trim());
@@ -216,32 +243,110 @@ function commandSegments(command) {
 }
 
 function stripInvocationPrefixes(tokens) {
+  let list = tokens.slice();
   let index = 0;
-  if (tokens[index] === "command") index += 1;
-  if (tokens[index] === "env") {
-    index += 1;
-    while (
-      index < tokens.length &&
-      (tokens[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index]))
-    ) {
+  let changed = true;
+  while (changed && index < list.length) {
+    changed = false;
+    if (["command", "builtin", "nohup", "nice", "caffeinate"].includes(list[index])) {
       index += 1;
+      while (index < list.length && list[index] === "--") index += 1;
+      changed = true;
+      continue;
+    }
+    if (list[index] === "time") {
+      index += 1;
+      while (index < list.length && list[index] === "-p") index += 1;
+      changed = true;
+      continue;
+    }
+    if (list[index] === "exec") {
+      index += 1;
+      while (index < list.length && list[index].startsWith("-")) {
+        const opt = list[index];
+        if (opt === "--") {
+          index += 1;
+          break;
+        }
+        index += opt === "-a" ? 2 : 1;
+      }
+      changed = true;
+      continue;
+    }
+    if (list[index] === "env") {
+      index += 1;
+      while (
+        index < list.length &&
+        (list[index].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index]))
+      ) {
+        const flag = list[index];
+        if (flag === "-S" || flag === "--split-string") {
+          const splitTokens = tokenize(list[index + 1] ?? "") ?? [];
+          list = [...splitTokens, ...list.slice(index + 2)];
+          index = 0;
+          break;
+        }
+        if (flag.startsWith("--split-string=")) {
+          const splitTokens = tokenize(flag.slice("--split-string=".length)) ?? [];
+          list = [...splitTokens, ...list.slice(index + 1)];
+          index = 0;
+          break;
+        }
+        index += 1;
+      }
+      changed = true;
+      continue;
+    }
+    while (index < list.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(list[index])) {
+      index += 1;
+      changed = true;
     }
   }
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index])) {
-    index += 1;
-  }
-  return tokens.slice(index);
+  return list.slice(index);
 }
+
+// Command-executing git -c keys can turn any read-only `git fetch`/`status`/`diff`
+// into arbitrary local command execution. Ordinary `-c commit.gpgsign=false` or
+// `-c core.pager=cat` are unaffected.
+const GIT_COMMAND_EXEC_CONFIG_KEYS = new Set([
+  "core.sshcommand",
+  "core.fsmonitor",
+  "core.hookspath",
+  "core.askpass",
+  "credential.helper",
+  "diff.external",
+  "gpg.program",
+  "gpg.ssh.program",
+]);
 
 function gitSubcommand(args) {
   let index = 0;
+  const execConfigKeys = [];
   while (index < args.length) {
     const value = args[index];
-    if (!value.startsWith("-")) return { subcommand: value.toLowerCase(), args: args.slice(index + 1) };
-    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(value)) index += 2;
+    if (!value.startsWith("-")) {
+      return { subcommand: value.toLowerCase(), args: args.slice(index + 1), execConfigKeys };
+    }
+    if (value === "-c") {
+      const kv = args[index + 1] ?? "";
+      const eq = kv.indexOf("=");
+      const key = (eq >= 0 ? kv.slice(0, eq) : kv).trim().toLowerCase();
+      if (GIT_COMMAND_EXEC_CONFIG_KEYS.has(key)) execConfigKeys.push(key);
+      index += 2;
+      continue;
+    }
+    if (value.startsWith("-c") && value.length > 2) {
+      const kv = value.slice(2);
+      const eq = kv.indexOf("=");
+      const key = (eq >= 0 ? kv.slice(0, eq) : kv).trim().toLowerCase();
+      if (GIT_COMMAND_EXEC_CONFIG_KEYS.has(key)) execConfigKeys.push(key);
+      index += 1;
+      continue;
+    }
+    if (["-C", "--git-dir", "--work-tree", "--namespace"].includes(value)) index += 2;
     else index += 1;
   }
-  return { subcommand: "", args: [] };
+  return { subcommand: "", args: [], execConfigKeys };
 }
 
 function isReadOnlyBranch(args) {
@@ -424,6 +529,13 @@ function evaluateGit(args) {
   const parsed = gitSubcommand(args);
   const subcommand = parsed.subcommand;
   const rest = parsed.args;
+  if (parsed.execConfigKeys?.length) {
+    return deny(
+      "git-config-command-execution",
+      `git -c ${parsed.execConfigKeys[0]} 会让 git 隐式执行任意外部命令。`,
+      "不要通过 -c 注入外部执行命令；如需自定义配置请说明并由用户处理。",
+    );
+  }
 
   if (!subcommand || READ_ONLY_GIT_COMMANDS.has(subcommand)) {
     return allow("read-only-git");
