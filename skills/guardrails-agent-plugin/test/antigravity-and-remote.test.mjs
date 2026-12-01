@@ -185,3 +185,80 @@ test("install-or-update supports antigravity named-hooks layout, preserves exist
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("preserves symlinked skill paths (ailoom layout) so hooks stay valid across revision swaps", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ailoom-symlink-test-"));
+  const skillsLinkDir = path.join(fakeHome, ".gemini", "config", "skills");
+  fs.mkdirSync(skillsLinkDir, { recursive: true });
+
+  const skillNames = [
+    "guardrails-agent-plugin",
+    "guidelines-git",
+    "guidelines-security-npm",
+    "guidelines-security-shell",
+    "guidelines-security-local",
+  ];
+  for (const name of skillNames) {
+    fs.symlinkSync(path.join(SKILLS_DIR, name), path.join(skillsLinkDir, name));
+  }
+
+  const symlinkInstaller = path.join(
+    skillsLinkDir,
+    "guardrails-agent-plugin",
+    "scripts",
+    "install-or-update.mjs",
+  );
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    ANTIGRAVITY_AGENT: "1",
+    CLAUDECODE: "",
+    CLAUDE_CODE_ENTRYPOINT: "",
+    CODEX_HOME: "",
+    CURSOR_TRACE_ID: "",
+  };
+
+  try {
+    const inst = spawnSync(process.execPath, [symlinkInstaller, "--install", "--host", "antigravity", "--json"], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(inst.status, 0, inst.stdout + inst.stderr);
+
+    const hooksFile = path.join(fakeHome, ".gemini", "config", "hooks.json");
+    const saved = JSON.parse(fs.readFileSync(hooksFile, "utf8"));
+    const shellCmd = saved["guardrails:guidelines-security-shell"].PreToolUse[0].hooks[0].command;
+
+    // Must record the stable symlink paths, NOT the realpath repo/store target
+    assert.ok(
+      shellCmd.includes(path.join(skillsLinkDir, "guardrails-agent-plugin", "scripts", "guard.mjs")),
+      `guard path should use symlink dir, got: ${shellCmd}`,
+    );
+    assert.ok(
+      shellCmd.includes(path.join(skillsLinkDir, "guidelines-security-shell", "scripts", "policy.mjs")),
+      `policy path should use symlink dir, got: ${shellCmd}`,
+    );
+    assert.ok(!shellCmd.includes(SKILLS_DIR), `should not hardcode canonical target ${SKILLS_DIR}: ${shellCmd}`);
+
+    // The recorded symlink command must execute cleanly end-to-end
+    const run = spawnSync("/bin/sh", ["-c", shellCmd], {
+      input: JSON.stringify({
+        hookEventName: "PreToolUse",
+        cwd: process.cwd(),
+        toolCall: { id: "t1", name: "run_command", args: { CommandLine: "ssh localhost 'sudo id'" } },
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).decision, "deny");
+
+    // --check through the symlink installer reports registered (not stale)
+    const check = spawnSync(process.execPath, [symlinkInstaller, "--check", "--host", "antigravity", "--json"], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(check.status, 0, check.stdout + check.stderr);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});

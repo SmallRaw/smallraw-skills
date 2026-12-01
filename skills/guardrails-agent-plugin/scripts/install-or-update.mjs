@@ -25,7 +25,31 @@ import { fileURLToPath } from "node:url";
 import { CODEX_HOOK_TIMEOUT_SECONDS } from "./codex-confirm.mjs";
 
 const MARKER = "guardrails";
-const SKILL_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const REAL_SCRIPT = fs.realpathSync(fileURLToPath(new URL(import.meta.url)));
+const REAL_SKILL_ROOT = path.resolve(path.dirname(REAL_SCRIPT), "..");
+const REAL_SKILLS_DIR = path.dirname(REAL_SKILL_ROOT);
+
+// Node canonicalizes import.meta.url through symlinks, which would pin hook
+// commands to a versioned store path (e.g. ailoom's `store/.../revisions/<sha>`)
+// that goes stale on the next sync. When invoked through a symlinked skill root
+// (e.g. `~/.gemini/config/skills/guardrails-agent-plugin/...`), keep the stable
+// symlink path from process.argv[1] so upgrades take effect without reinstalling.
+function resolveSkillRoot() {
+  const invoked = process.argv[1];
+  if (invoked) {
+    try {
+      const logical = path.resolve(invoked);
+      if (fs.realpathSync(logical) === REAL_SCRIPT) {
+        return path.resolve(path.dirname(logical), "..");
+      }
+    } catch {
+      // fall back to canonical path
+    }
+  }
+  return REAL_SKILL_ROOT;
+}
+
+const SKILL_ROOT = resolveSkillRoot();
 const SKILLS_DIR = path.dirname(SKILL_ROOT);
 const GUARD = path.join(SKILL_ROOT, "scripts", "guard.mjs");
 
@@ -142,7 +166,9 @@ const HOSTS = {
 };
 
 function policyPath(name) {
-  return path.join(SKILLS_DIR, name, "scripts", "policy.mjs");
+  const logical = path.join(SKILLS_DIR, name, "scripts", "policy.mjs");
+  if (SKILLS_DIR === REAL_SKILLS_DIR || fs.existsSync(logical)) return logical;
+  return path.join(REAL_SKILLS_DIR, name, "scripts", "policy.mjs");
 }
 
 function markerFor(policyName) {
