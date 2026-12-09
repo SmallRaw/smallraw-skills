@@ -159,7 +159,7 @@ cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.config/opencode/skills/
 | [rule-gardener](skills/rule-gardener/) | 项目规则园丁 - 培育项目规范有机生长 | Marketplace |
 | [skill-writing-guide](skills/skill-writing-guide/) | 配合 skill-creator 使用的 Skill 编写约束与最佳实践 | Manual |
 | [artifact-design](skills/artifact-design/) | 将技术稿、截图、调研、事件与流程设计成长文档、对比画板、时间线、Deck、原型和动效等视觉产物 | Manual |
-| [ui-design-craft](skills/ui-design-craft/) | UI 工艺细节与交互工程纠偏 - 覆盖 95 项视觉/动效/控件/AI 界面词条与 9 块浮层/悬停/手势/状态/排版/移动端边界规则 | Marketplace |
+| [ui-design-craft](skills/ui-design-craft/) | UI 工艺细节与交互工程纠偏 - 覆盖视觉排版、空间退让、控件与浮层边界、动效手势、状态连续性与 AI 界面模式 | Marketplace |
 | [ui-design-filipiuk-style](skills/ui-design-filipiuk-style/) | 借鉴 Michael Filipiuk 的设计取舍，建立清晰、具体、有品牌表达的产品 UI 与落地页 | Marketplace |
 | [ui-design-kubai-style](skills/ui-design-kubai-style/) | 枯白（Kubai087）个人质感与特效配方（按需启用）- 拟物按钮、液态玻璃、Dither/ASCII、翻书卡、动态 Bento、滚动交互、景深环、点阵揭示与物理离场 | Marketplace |
 

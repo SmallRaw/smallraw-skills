@@ -206,7 +206,7 @@
     },
     {
       "name": "ui-design-craft",
-      "description": "UI 工艺细节与交互工程纠偏 - 覆盖 95 项视觉/动效/控件/AI 界面词条与 9 块浮层/悬停/手势/状态/排版/移动端边界规则",
+      "description": "UI 工艺细节与交互工程纠偏 - 覆盖视觉排版、空间退让、控件与浮层边界、动效手势、状态连续性与 AI 界面模式",
       "source": "./",
       "strict": false,
       "skills": [
