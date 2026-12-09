@@ -1,6 +1,12 @@
 # AI 产品界面模式参考（14 项）
 
-覆盖 Chat、Copilot、AI 编辑器与 Agent 产品中最常被 AI 自己写粗糙的 14 个交互模式。核心原则：**让输入结构化、让生成过程透明但不抢答案、让执行按可逆性分级确认**。
+覆盖 Chat、Copilot、AI 编辑器与 Agent 产品中最常被 AI 自己写粗糙的 14 个交互模式。
+
+### AI 交互三原则（所有模式共享）
+
+1. **混合主动性交互（Mixed-Initiative）**：人机共同掌控同一工作区——允许用户直接手动修改 AI 生成物的局部，或划选局部让 AI 定向修改，而不是只能重敲整段 Prompt 碰运气。
+2. **可调节自主性（Adjustable Autonomy）**：按任务风险提供清晰介入档位（仅提建议 → 草稿待审 → 自动执行低风险），把可逆动作交给 `Undo Toast`，把高危外发锁定在 `Approval Gate`。
+3. **信任校准（Trust Calibration）**：绝不把 AI 输出伪装成 100% 确定事实——通过不确定性标注、来源可核验（`Citation Pill`）与透明过程（`Thinking Disclosure` / `Tool Call Steps`），让用户清楚哪里可直接采信、哪里需要复核。
 
 ---
 

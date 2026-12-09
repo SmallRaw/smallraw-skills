@@ -7,7 +7,7 @@ description: 编写、审查或精细抛光 Web/App 前端 UI、组件与 AI 产
 
 AI 写前端界面时，往往不是大结构崩了，而是反复栽在几十个可枚举的微工艺、控件语义和 AI 交互细节上。本 skill 把常见“看着不对”的模糊体感映射到精确的设计术语与可执行改动，既用于编码前的默认纠偏，也用于审查与抛光。
 
-> **来源与边界**：本 skill 由两部分互补构成——`topinspo.design/vocabulary` 的 **95 项设计工艺词汇**（视觉、动效、控件与 AI 界面模式）+ 枯白（`Kubai087`）的 **8 块通用交互工程边界规则**（浮层避让、悬停意图、细分决策树、角色曲线、中英文排版与移动端避坑，已过滤强风格特效）。文中的 `px`、`ms`、色值均为**示意基线**，实施时优先继承项目既有的 Design Tokens、组件库与平台规范。产品方向、品牌性格与整体取舍交由 `ui-design-filipiuk-style`（若已安装）负责；本 skill 聚焦像素级工艺、控件选型与交互完成度。
+> **来源与边界**：本 skill 由两部分互补构成——`topinspo.design/vocabulary` 的 **95 项设计工艺词汇**（视觉、动效、控件与 AI 界面模式）+ **9 块通用交互工程边界规则**（浮层避让、悬停意图、细分决策树、角色曲线、中英文排版、移动端避坑及指针/焦点/状态连续性，已过滤强风格特效）。文中的 `px`、`ms`、色值均为**示意基线**，实施时优先继承项目既有的 Design Tokens、组件库与平台规范。产品方向、品牌性格与整体取舍交由 `ui-design-filipiuk-style`（若已安装）负责；本 skill 聚焦像素级工艺、控件选型与交互完成度。
 
 ## 工作方式
 
@@ -28,7 +28,7 @@ AI 写前端界面时，往往不是大结构崩了，而是反复栽在几十�
 | **动效生硬（Stiff）** | Easing、Origin-Aware Motion、Directional Motion、Spring、Stagger、Press State、Loading Button、Exit Motion、Scroll Snap、Number Ticker、Hold to Confirm、Drag Lift、Shared Element、Hover Reveal、Streaming Text、Undo Toast | `interaction-and-patterns.md` |
 | **控件选错 / 难命名** | Switch vs. Checkbox、Tabs vs. Segmented、Popover vs. Tooltip、Modal vs. Drawer、Touch Target、Empty State、Inline Validation、Skeleton、Command Palette、Bento Grid、Breadcrumb、Step Indicator、Selection Card、OTP Input、Inline Edit、Secret Field、Range Slider、Dropzone、Split Pane、Hold to Confirm、Combobox、Input Affix、Split Button、Inline Code、Avatar Stack、Sticky Header、Floating Bar | `interaction-and-patterns.md` |
 | **AI 界面粗糙（AI UI）** | Prompt Composer、Context Chips、Slash Command、Suggested Prompts、Ghost Text、Streaming Text、Thinking Disclosure、Tool Call Steps、Citation Pill、Structured Output、Response Versions、Diff View、Undo Toast、Approval Gate | `ai-ui-patterns.md` |
-| **边缘崩坏 / 误触 / 移动端怪异** | 浮层越界翻转与限高内滚、避开吸顶/吸底栏、悬停热启动与安全三角区、Toast vs. Notification、Select vs. Dropdown、空状态三级尺寸、角色动效曲线、flex `min-width: 0` 与避头尾、iOS 点击高亮与粘滞 `:hover` | `interaction-boundaries.md` |
+| **边缘崩坏 / 误触 / 移动端怪异** | 浮层越界翻转与限高内滚、避开吸顶/吸底栏、悬停热启动与安全三角区、触摸容差/滞回/手势消歧/指针捕获、乐观更新、焦点管理与滚动锚定、Toast vs. Notification、Select vs. Dropdown、空状态三级尺寸、角色动效曲线、flex `min-width: 0` 与避头尾、iOS 点击高亮与粘滞 `:hover` | `interaction-boundaries.md` |
 
 ## 纠偏 AI 默认坏习惯的 6 条核心规则
 
@@ -70,7 +70,7 @@ AI 写前端界面时，往往不是大结构崩了，而是反复栽在几十�
 ### 6. AI 产品界面：把过程结构化，按风险分级确认
 - **输入体验**：用多行 **Prompt Composer** 收纳附件/模型/发送键，引用文件收成上方可删 **Context Chips**，光标处提供 **Slash Command**，行内预测续写用浅灰 **幽灵补全（Ghost Text）** 配 `Tab` 提示（不弹框遮挡下文），空对话给 2–3 个 **Suggested Prompts**。
 - **输出、版本与透明度**：首字快速 **Streaming Text**；推理折成一行 **Thinking Disclosure**；Agent 动作展示为带状态的 **Tool Call Steps**；来源用编号 **Citation Pill** + 卡片；提取出的实体直接渲染为带动作的 **结构化输出（Structured Output）** 卡片；重新生成用单卡内 `‹ 2/3 ›` **生成版本切换（Response Versions）** 不刷屏；改写用单行 **Diff View**。
-- **执行风险分级**：可逆动作直接执行 + 5 秒 **Undo Toast**；外发、删改等不可逆或外部生效动作必须停在结构化 **Approval Gate** 卡片等待人工确认。
+- **执行风险分级与人机协作**：遵循**混合主动性**（允许直接改 AI 输出局部）、**可调节自主性**与**信任校准**；可逆动作直接执行 + 5 秒 **Undo Toast**；外发、删改等不可逆或外部生效动作必须停在结构化 **Approval Gate** 卡片等待人工确认。
 
 ## Gotchas
 
@@ -82,10 +82,11 @@ AI 写前端界面时，往往不是大结构崩了，而是反复栽在几十�
 6. **给数字忘开 `tabular-nums`，或把 0/大数字硬塞进圆角标** — 数值与 **Number Ticker** 默认开 `tabular-nums`；角标数量为 `0` 直接隐藏，超 `99` 封顶 `99+` 并随宽度撑成胶囊。
 7. **给高频列表加过长 Stagger，或 0ms 硬删条目** — 错峰只用于首屏少量条目且总延迟封顶（≤ 250–300ms）；移除卡片时用简短 **Exit Motion** 避免下方条目瞬间硬跳。
 8. **在可逆操作上滥用 Modal，却把高危动作藏在普通列表或纯文本里** — 归档/删除草稿优先用 **Undo Toast**；高危按钮可用 **Hold to Confirm** 或常规菜单底部的 **Destructive Action**；不可逆 Agent 外发必须用 **Approval Gate**。
-9. **把长文件名用 `text-overflow: ellipsis` 末尾截断，或明文裸露 API 密钥** — 文件名/路径/ID 用 **Middle Truncation** 保留后缀；密钥与令牌用 **Secret Field** 掩码脱敏并把查看/复制收进框内；Flex 子项截断必加 `min-width: 0`，禁止用 `line-break: anywhere` 破坏中文避头尾。
+9. **无脑末尾截断（甚至截断金额/日期），或明文裸露 API 密钥** — 空间不够先按优先级退让（Container Queries 缩次要信息/按钮改图标/胶囊转圆点），最后才截断；**精确数值与日期永不 `...` 截断**（同列联动缩放/紧凑格式化）；同类项隐藏重复部分并按字素簇截断，Flex/Grid 子项截断必加 `min-width: 0` 且仅溢出时出 Tooltip；密钥用 **Secret Field** 脱敏；禁止用 `line-break: anywhere` 破坏中文避头尾。
 10. **浮层写死方向、撞上吸顶栏，或把整个弹窗一起滚飞** — 浮层统一 Portal + 翻转平移 + 避开固定顶/底栏 + 菜单外部滚动即关；弹窗锁死标题与底栏只滚中间正文。
-11. **悬停无缓冲 / iOS 触屏粘住 `:hover`** — 工具栏 Tooltip 缺首次延时与组内热启动、浮层缺桥接缓冲极易闪烁断触；移动端关掉 WebKit 点击灰块并将 `:hover` 隔离在 `@media (hover: hover)`。
-12. **动一个参数顺手改坏别的参数** — 用户说“卡片太挤”往往缺的是 `padding` 或 `proximity` 分组差，不要顺手把圆角、阴影、配色全重写一遍。
+11. **悬停无缓冲 / iOS 触屏粘住 `:hover` / 拖拽丢追踪** — 工具栏 Tooltip 缺首次延时与组内热启动、浮层缺桥接缓冲极易闪烁断触；移动端关掉 WebKit 点击灰块并将 `:hover` 隔离在 `@media (hover: hover)`；拖拽控件加触摸容差、`setPointerCapture` 与 `pointercancel` 清理，嵌套滚动加 `overscroll-behavior: contain`。
+12. **漏做焦点回焦、滚动锚定与乐观更新** — Modal/Drawer 关闭必须把焦点还给触发按钮；向上加载历史或插入顶部消息必须锁住滚动锚点不跳屏；点赞/切换开关等轻操作优先乐观更新（失败回滚），异步搜索/切 Tab 必须防过期响应覆盖新结果。
+13. **动一个参数顺手改坏别的参数** — 用户说“卡片太挤”往往缺的是 `padding` 或 `proximity` 分组差，不要顺手把圆角、阴影、配色全重写一遍。
 
 ## 参考资料索引
 
@@ -95,5 +96,5 @@ AI 写前端界面时，往往不是大结构崩了，而是反复栽在几十�
 |---|---|---|
 | `references/visual-craft.md` | 间距(8)、排版(11)、颜色(8)、形状(10)、层次(7) — 共 44 项视觉与几何工艺词条 | 解决看着挤、没重点、发飘发脏、圆角/阴影/排版/色彩/禁用态/景深精度问题时 |
 | `references/interaction-and-patterns.md` | 动效(13)、布局与通用组件(24) — 共 37 项动效与控件语义词条 | 调整动效曲线/加载防跳动/退场/数字滚动/长按确认，或选型控件模式时 |
-| `references/ai-ui-patterns.md` | AI 界面专属模式(14) — 输入、幽灵补全、流式、思考折叠、工具步骤、引用、结构化卡片、版本切换、Diff、撤销与审批门禁 | 设计或优化 Chat、Copilot、Agent、AI 编辑器界面时 |
-| `references/interaction-boundaries.md` | 8 块通用交互工程边界 — 浮层避让、悬停意图与安全三角区、反馈/空态决策树、角色动效曲线、UI 连续性、中英文排版工程、移动端 WebKit 避坑、功能图标状态 | 处理浮层极限位置、级联菜单/悬停延时、复杂控件选型、CJK 排版或移动端 Safari 适配时 |
+| `references/ai-ui-patterns.md` | AI 交互三原则 + 14 项 AI 界面模式（输入、幽灵补全、流式、思考折叠、工具步骤、引用、结构化卡片、版本切换、Diff、撤销与审批门禁） | 设计或优化 Chat、Copilot、Agent、AI 编辑器界面时 |
+| `references/interaction-boundaries.md` | 9 块通用交互工程边界 — 浮层避让、悬停意图与安全三角区、反馈/空态决策树、角色动效曲线、UI 连续性、中英文排版与动态字号、移动端 WebKit 避坑、功能图标状态、指针手势/焦点/滚动锚定/乐观更新与认知防错 | 处理浮层极限位置、级联菜单/悬停延时、复杂控件选型、手势/焦点/状态连续性、CJK 排版或移动端 Safari 适配时 |
