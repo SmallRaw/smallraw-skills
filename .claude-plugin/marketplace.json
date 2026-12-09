@@ -221,6 +221,15 @@
       "skills": [
         "./skills/ui-design-kubai-style"
       ]
+    },
+    {
+      "name": "bug-fix-autopilot",
+      "description": "证据先行的 6 步缺陷定位与最小侵入修复流程，支持 L1/L2 自治门禁、分类对标、10 条工程红线自检与 PR Review 只读核实",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/bug-fix-autopilot"
+      ]
     }
   ]
 }

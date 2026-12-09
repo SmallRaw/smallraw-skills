@@ -142,6 +142,7 @@ cp -r /tmp/smallraw-skills/skills/rule-gardener ~/.config/opencode/skills/
 | [agent-farm-delegation](skills/agent-farm-delegation/) | 将范围明确的小任务委托给 ACPX、Pi、Codex 或本地 ACP worker | Manual |
 | [agy-setup](skills/agy-setup/) | 交互式配置 Antigravity CLI（agy）的叠加式 5h/7d 额度 statusLine（混合 stdin.quota + 超低频 /usage 兜底） | Manual |
 | [app-analyzer](skills/app-analyzer/) | 分析和逆向 macOS `.app` 的技术栈、Bundle、资源与二进制 | Manual |
+| [bug-fix-autopilot](skills/bug-fix-autopilot/) | 证据先行的 6 步缺陷定位与最小侵入修复流程，支持 L1/L2 自治门禁、分类对标、10 条工程红线自检与 PR Review 只读核实 | Marketplace |
 | [cc-setup](skills/cc-setup/) | 交互式配置 Claude Code 的 Skill 日志、HUD statusLine 等功能 | Manual |
 | [claude-account-cleanup](skills/claude-account-cleanup/) | 在 macOS 上完整审计、备份并彻底清理 Claude Code 与 Claude Desktop 旧账户信息，防止新旧账号串号 | Marketplace |
 | [codex-delegate-worker](skills/codex-delegate-worker/) | 通过私密配置的模型节点使用原生 Codex，支持 Local/Global 与会话恢复 | Marketplace |
