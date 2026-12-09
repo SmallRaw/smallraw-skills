@@ -54,4 +54,4 @@ AI 写前端界面时，往往不是大结构崩了，而是反复栽在可枚�
 | `references/visual-and-typography.md` | 间距与对齐、排版与空间不足退让（Container Queries/数值不截断/CJK/动态字号）、色彩（含 OKLCH）、形状与表面、层次与边界 | 解决视觉发挤、没重点、发脏、排版溢出、多语言截断或色彩对比问题时 |
 | `references/controls-and-overlays.md` | 控件与反馈决策树、高频组件与表单密度模式、空态三尺寸、功能图标状态、浮层极限避让、悬停意图与安全三角区 | 选型控件/表单/空态，或排查浮层靠边裁切、吸顶冲突、级联菜单误触时 |
 | `references/motion-and-interaction.md` | 角色动效曲线与可打断性、微动效与 UI 连续性、指针手势与移动端 WebKit 避坑、乐观更新/焦点/滚动锚定/状态恢复与认知防错 | 调动效手感、拖拽/滚动交互、异步状态连续性或做 iOS Safari 适配时 |
-| `references/ai-ui-patterns.md` | AI 交互三原则 + 14 项 AI 界面模式（输入、幽灵补全、流式、思考折叠、工具步骤、引用、结构化卡片、版本切换、Diff、撤销与审批门禁） | 设计或优化 Chat、Copilot、Agent、AI 编辑器界面时 |
+| `references/ai-ui-patterns.md` | AI 交互三原则 + 16 项 AI 界面模式（输入、语音波形、幽灵补全、流式、思考折叠、工具步骤、引用、结构化卡片、版本切换、划词操作条、Diff、撤销与审批门禁） | 设计或优化 Chat、Copilot、Agent、AI 编辑器界面时 |
